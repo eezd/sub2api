@@ -30,6 +30,7 @@ const {
   exchangeCodeMock,
   refreshOpenAITokenMock,
   probeUpstreamBillingMock,
+  previewUpstreamGroup,
   syncUpstreamModelsMock,
   showWarningMock,
   importCodexSessionMock,
@@ -42,6 +43,7 @@ const {
   exchangeCodeMock: vi.fn(),
   refreshOpenAITokenMock: vi.fn(),
   probeUpstreamBillingMock: vi.fn(),
+  previewUpstreamGroup: vi.fn(),
   syncUpstreamModelsMock: vi.fn(),
   showWarningMock: vi.fn(),
   importCodexSessionMock: vi.fn(),
@@ -79,10 +81,14 @@ vi.mock('@/api/admin', () => ({
       exchangeCode: exchangeCodeMock,
       refreshOpenAIToken: refreshOpenAITokenMock,
       probeUpstreamBilling: probeUpstreamBillingMock,
+      previewUpstreamGroup,
       syncUpstreamModels: syncUpstreamModelsMock,
       checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
       importCodexSession: importCodexSessionMock,
       createOpenAICodexPAT: createOpenAICodexPATMock,
+    },
+    antigravity: {
+      refreshAntigravityToken: vi.fn().mockResolvedValue({ access_token: 'test-access-token' }),
     },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
@@ -96,6 +102,7 @@ vi.mock('@/api/admin', () => ({
 
 vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn().mockResolvedValue([]),
+  accountsAPI: { syncUpstreamModels: vi.fn(), syncUpstreamModelsPreview: vi.fn() },
 }))
 
 vi.mock('@/api/admin/accountTokenGuardV2', () => ({
@@ -111,6 +118,8 @@ vi.mock('vue-i18n', async () => {
 })
 
 import CreateAccountModal from '../CreateAccountModal.vue'
+import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
+import { accountsAPI } from '@/api/admin/accounts'
 import BPSProxyRoutingSettings from '../BPSProxyRoutingSettings.vue'
 import OpenAITwoFAImport from '../OpenAITwoFAImport.vue'
 
@@ -189,7 +198,7 @@ const ModelWhitelistSelectorStub = defineComponent({
   >models</button>`,
 })
 
-function mountModal(groups: any[] = [], realDialog = false, proxies: any[] = []) {
+function mountModal(groups: any[] = [], realDialog = false, proxies: any[] = [], realGatewayControls = false) {
   return mount(CreateAccountModal, {
     attachTo: realDialog ? document.body : undefined,
     props: { show: true, proxies, groups },
@@ -204,8 +213,8 @@ function mountModal(groups: any[] = [], realDialog = false, proxies: any[] = [])
         PlatformIcon: true,
         ProxySelector: true,
         ProxyAdBanner: true,
-        GroupSelector: GroupSelectorStub,
-        ModelWhitelistSelector: ModelWhitelistSelectorStub,
+        GroupSelector: realGatewayControls ? false : GroupSelectorStub,
+        ModelWhitelistSelector: realGatewayControls ? false : ModelWhitelistSelectorStub,
         QuotaLimitCard: true,
       },
     },
@@ -1110,6 +1119,45 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     }
   })
 
+  it('fills the name and notes from the unsaved API key and its adaptive Chat URL', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Kimi')
+    await wrapper.get('[data-testid="cn-adaptive-base-url-chat_completions"]').setValue('https://relay.example/v1')
+    await wrapper.get('form input[type="password"]').setValue('test-key')
+    previewUpstreamGroup.mockResolvedValue({ name: '标准组', notes: '共享账号' })
+
+    await selectButtonByText(wrapper, 'admin.accounts.upstreamBilling.syncGroup')
+    await flushPromises()
+
+    expect(previewUpstreamGroup).toHaveBeenCalledWith({
+      platform: 'kimi', base_url: 'https://relay.example/v1', api_key: 'test-key', proxy_id: null
+    }, expect.anything())
+    expect(wrapper.get<HTMLInputElement>('[data-tour="account-form-name"]').element.value).toBe('标准组')
+    expect(wrapper.get<HTMLTextAreaElement>('textarea').element.value).toBe('共享账号')
+    expect(createAccountMock).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('creates an API key account with group sync only after opt-in', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('local')
+    await wrapper.get('form input[type="password"]').setValue('synthetic-key')
+    const group = wrapper.get('[data-testid="upstream-billing-group-sync"]')
+    const probe = wrapper.get('[data-testid="upstream-billing-auto-probe"]')
+    expect(group.attributes('aria-checked')).toBe('false')
+    await probe.trigger('click')
+    await group.trigger('click')
+    expect(probe.attributes('aria-checked')).toBe('true')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls[0]?.[0]).toMatchObject({
+      upstream_billing_group_sync_enabled: true, upstream_billing_probe_enabled: true
+    })
+    wrapper.unmount()
+  })
+
   it('can create a passthrough account with model filtering enabled', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')
@@ -1425,6 +1473,53 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
 
     expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBe(false)
     expect(probeUpstreamBillingMock).not.toHaveBeenCalled()
+  })
+
+  describe('account scheduling threshold override', () => {
+    const toggleSelector = '[data-testid="create-account-scheduling-threshold"]'
+    const enabledSelector = '[data-testid="create-account-scheduling-threshold-enabled"]'
+    const valueSelector = '[data-testid="create-account-scheduling-threshold-value"]'
+
+    it('is hidden for OAuth-based creation, which never writes the threshold', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      expect(wrapper.find(toggleSelector).exists()).toBe(false)
+
+      await selectButtonByText(wrapper, 'API Key')
+      expect(wrapper.find(toggleSelector).exists()).toBe(true)
+    })
+
+    it('writes the threshold into credentials for API key accounts', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get(enabledSelector).setValue(true)
+      await wrapper.get(valueSelector).setValue(80)
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('threshold account')
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      expect(createAccountMock.mock.calls[0]?.[0]?.credentials?.account_scheduling_threshold).toBe(80)
+    })
+
+    it('does not carry the previous value over to the next created account', async () => {
+      const wrapper = mountModal()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get(enabledSelector).setValue(true)
+      await wrapper.get(valueSelector).setValue(80)
+
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+
+      expect((wrapper.get(enabledSelector).element as HTMLInputElement).checked).toBe(false)
+      await wrapper.get(enabledSelector).setValue(true)
+      expect((wrapper.get(valueSelector).element as HTMLInputElement).value).toBe('100')
+    })
   })
 
   it('submits OpenCode Zen default protocol rules with adaptive endpoints', async () => {
@@ -1919,6 +2014,33 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     expect(createAccountMock.mock.calls[0]?.[0]?.upstream_billing_probe_enabled).toBe(false)
   })
 
+  it('preserves Antigravity account options for every refresh token imported', async () => {
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'Antigravity')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('Antigravity import')
+    for (const option of ['mixedScheduling', 'allowOverages']) {
+      const label = wrapper.findAll('label').find(label => label.text() === `admin.accounts.${option}`)
+      if (!label) throw new Error(`Missing ${option} checkbox`)
+      await label.get('input').setValue(true)
+    }
+    await wrapper.get('[data-testid="upstream-request-id-header"]').setValue('x-trace-id')
+    await wrapper.get('#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    wrapper.getComponent(OAuthAuthorizationFlowStub).vm.$emit('validate-refresh-token', 'test-one\ntest-two')
+    await flushPromises()
+
+    expect(createAccountMock).toHaveBeenCalledTimes(2)
+    for (const [payload] of createAccountMock.mock.calls) {
+      expect(payload.extra).toEqual({
+        mixed_scheduling: true,
+        cost_multiplier: 0.1,
+        allow_overages: true,
+        upstream_request_id_header: 'x-trace-id',
+      })
+    }
+    wrapper.unmount()
+  })
+
   it('antigravity upstream 创建默认携带上游倍率探测开关', async () => {
     // antigravity upstream 走独立创建 helper，
     // 也必须与其余 API-key 平台一样默认开启探测并传递开关。
@@ -2176,21 +2298,62 @@ describe('mature provider import entry', () => {
   })
 })
 
-it('creates a cross-platform gateway with the selected provider and one calling key', async () => {
+it.each(['new_api', 'sub2api'])('creates an unrestricted %s gateway when models are untouched', async (kind) => {
+  const groups = [{ id: 1, name: 'Fixture OpenAI', platform: 'openai', status: 'active', rate_multiplier: 1, require_oauth_only: false }]
+  createAccountMock.mockReset().mockResolvedValue({ id: 1003, platform: 'gateway', type: 'gateway' })
+  syncUpstreamModelsMock.mockClear()
+  vi.mocked(accountsAPI.syncUpstreamModels).mockClear()
+  vi.mocked(accountsAPI.syncUpstreamModelsPreview).mockClear()
+  const wrapper = mountModal(groups, false, [], true)
+  await wrapper.get('[data-testid="platform-button-gateway"]').trigger('click')
+  await wrapper.get('[data-tour="account-form-name"]').setValue('Untouched gateway')
+  const fields = wrapper.get('[data-testid="gateway-account-fields"]')
+  await fields.get('select').setValue(kind)
+  await fields.get('input[type="url"]').setValue('https://relay.example.com')
+  await fields.get('input[type="password"]').setValue('synthetic-key')
+  await wrapper.get('[data-tour="account-form-groups"] input[value="1"]').setValue(true)
+  await flushPromises()
+  const selector = wrapper.getComponent(ModelWhitelistSelector)
+  expect(selector.props('modelValue')).toEqual([])
+  expect(selector.props('modelMappings')).toEqual([])
+  await wrapper.get('#create-account-form').trigger('submit.prevent')
+  await flushPromises()
+  expect(createAccountMock).toHaveBeenCalledOnce()
+  expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
+    platform: 'gateway', type: 'gateway', group_ids: [1],
+    credentials: {
+      upstream_kind: kind, base_url: 'https://relay.example.com', api_key: 'synthetic-key', model_mapping: {}
+    }
+  }))
+  expect(syncUpstreamModelsMock).not.toHaveBeenCalled()
+  expect(accountsAPI.syncUpstreamModels).not.toHaveBeenCalled()
+  expect(accountsAPI.syncUpstreamModelsPreview).not.toHaveBeenCalled()
+})
+
+it.each(['new_api', 'sub2api'])('creates a %s gateway with editable account models and one calling key', async (kind) => {
   const wrapper = mountModal()
   await wrapper.get('[data-testid="platform-button-gateway"]').trigger('click')
   await wrapper.get('[data-tour="account-form-name"]').setValue('fixture gateway')
   const fields = wrapper.get('[data-testid="gateway-account-fields"]')
-  await fields.get('select').setValue('new_api')
+  await fields.get('select').setValue(kind)
   await fields.get('input[type="url"]').setValue('https://relay.example.com')
   await fields.get('input[type="password"]').setValue('fixture-only')
+  const selector = wrapper.getComponent(ModelWhitelistSelectorStub)
+  expect(selector.props('syncCredentials')).toMatchObject({
+    platform: 'gateway', type: 'gateway', upstream_kind: kind,
+    base_url: 'https://relay.example.com', api_key: 'fixture-only'
+  })
+  selector.vm.$emit('update:modelValue', ['live'])
+  selector.vm.$emit('update:modelMappings', [{ from: 'public', to: 'live' }])
+  await flushPromises()
   await wrapper.get('#create-account-form').trigger('submit.prevent')
   await flushPromises()
   expect(createAccountMock).toHaveBeenCalledWith(expect.objectContaining({
     platform: 'gateway',
     type: 'gateway',
     credentials: expect.objectContaining({
-      upstream_kind: 'new_api', base_url: 'https://relay.example.com', api_key: 'fixture-only'
+      upstream_kind: kind, base_url: 'https://relay.example.com', api_key: 'fixture-only',
+      model_mapping: { live: 'live', public: 'live' }
     })
   }))
 })

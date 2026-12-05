@@ -245,6 +245,7 @@ func isForcedUsageBillingRequestID(requestID string) bool {
 		strings.HasPrefix(id, "grok-video:") ||
 		strings.HasPrefix(id, "grok_audio:") ||
 		strings.HasPrefix(id, "grok_realtime:") ||
+		strings.HasPrefix(id, "deepseek_tools:") ||
 		strings.HasPrefix(id, GeminiCachedContentUsageRequestIDPrefix)
 }
 
@@ -663,13 +664,6 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
-	defer func() {
-		if recorder, ok := repo.(interface {
-			RecordRequestTiming(context.Context, string, int64)
-		}); ok {
-			recorder.RecordRequestTiming(ctx, usageLog.RequestID, usageLog.APIKeyID)
-		}
-	}()
 
 	if writer, ok := repo.(usageLogBestEffortWriter); ok {
 		if err := writer.CreateBestEffort(usageCtx, usageLog); err != nil {
@@ -693,14 +687,6 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 
 	if _, err := repo.Create(usageCtx, usageLog); err != nil {
 		logger.LegacyPrintf(logKey, "Create usage log failed: %v", err)
-	}
-}
-
-func recordDurableUsageTiming(ctx context.Context, repo UsageLogRepository, usage *UsageLog) {
-	if recorder, ok := repo.(interface {
-		RecordRequestTiming(context.Context, string, int64)
-	}); ok && usage != nil {
-		recorder.RecordRequestTiming(ctx, usage.RequestID, usage.APIKeyID)
 	}
 }
 
@@ -824,6 +810,10 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 // recordUsageCore 是 RecordUsage 的核心实现。
 func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
 	result := input.Result
+	if result == nil || result.UsageUnavailable || result.UsageIncomplete || (result.PassthroughUsage != nil && !result.PassthroughUsage.complete()) || (result.UpstreamHTTPStatus != 0 && (result.UpstreamHTTPStatus < 200 || result.UpstreamHTTPStatus >= 300)) {
+		InflightReservationFromContext(ctx).HoldUntilExpiry()
+		return errors.New("upstream usage unavailable; token usage was not recorded and request was not billed")
+	}
 	apiKey := input.APIKey
 	user := input.User
 	account := input.Account
@@ -1033,8 +1023,6 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 	if !s.DurableUsageBillingEnabled() {
 		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
-	} else {
-		recordDurableUsageTiming(ctx, s.usageLogRepo, usageLog)
 	}
 
 	return nil

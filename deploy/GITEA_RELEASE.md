@@ -11,7 +11,7 @@ Forgejo 是唯一主仓库。受保护的 `main` 承载稳定源码与可信发�
 
 两个入口都只能从可信 `main` 手动启动，控制代码 checkout 到本次完整 `forgejo.sha`。来源分支只提供候选源码，不能替换工作流或控制脚本；两个入口共用静态 `sub2api-delivery` concurrency group，`cancel-in-progress: false`。不提供根目录发布/同步 CLI，也不在工作流内再次 dispatch。没有新增 dev→main 自动提升入口。
 
-网页双入口及历史承接规则已交付可信 main。本轮将固定来源升级为 `v2.24.1`；上一次实际验收的版本仍为 `v2.22.0-custom.3`。先前基于 v2.23.1 的 run56 已由操作者取消删除，没有生成 TAG/Release；其专属临时容器、匿名卷、网络及候选镜像已精确清理，未修改共享引擎。源码交付与实际发布验收分别记录于本地 `CONTEXT.md`、`MEMORY.md`。仅修改本地文件不会改变远端控制；发布前须回读获授权可信 main 的完整 SHA，不把源码交付或离线测试当作真实验收。
+网页双入口及历史承接规则已交付可信 main。本轮固定升级来源为 `v2.27.1`，具体来源如下；源码交付与实际发布验收分别记录于本地 `CONTEXT.md`、`MEMORY.md`，不把离线测试或旧版本发布记录当作本次新版本验收。仅修改本地文件不会改变远端控制；发布前须回读获授权可信 main 的完整 SHA。
 
 启用或更新前，核对仓库保护、手动触发主体、工作流扫描路径和所有可触发引用，避免历史 `.github/workflows` / `.gitea/workflows` 回退扫描。旧 Gitea 定义和 GitHub 工作流保留在非扫描归档；不恢复 push/PR/TAG 自动触发，不启用 GitHub Actions。切换、首次正式发布及真实同步各需相应授权，不修改共享实例或 Runner。
 
@@ -21,9 +21,10 @@ Forgejo 是唯一主仓库。受保护的 `main` 承载稳定源码与可信发�
 
 本项目始终使用 `v<已集成 ranxi2001 上游正式版本>-custom.N`，不使用通用 Skill 的日期-SHA，不从本地 `VERSION` 或自有上一版猜测上游基础。当前本地 pin：
 
-- 正式 TAG：`v2.24.1`；注解 TAG 对象：`396c53dea4c0fc31e4f14a207c84ee864c9e7428`。
-- 剥离后的正式 commit：`0755d5ef037f64d203828d0edcc513764b69e1d2`；候选必须包含该祖先。
-- 实际集成 production：`8dedf05db37c870265e04327defb9e96e7787603`，TAG 后额外 2 个提交（Astra 重发票据用例固定时钟及其合并），不等于恰好官方 TAG。
+- 正式 TAG：`v2.27.1`；注解 TAG 对象：`35b8d59d2a9bffa3a4a7aef3544a77973c2387dd`。
+- 剥离后的正式 commit：`6370e91c3c96ae052bd911f34de07e1f4df98333`；候选必须包含该祖先。
+- 实际集成 production：`acc68be3e3aa885a09dcf200836ed88f04bf9c01`，TAG 后额外 5 个提交（恢复输入扫描优化、其分支合并、恢复输入 fixture CI、客户端 source policy 测试初始化及最终合并），不等于恰好官方 TAG。
+- 上游新增 `398_drop_user_traffic.sql`、`400_drop_request_diagnostics.sql` 会删除历史用户流量及请求诊断表。代码合并和隔离验证不执行生产迁移；实际部署前必须备份并评估数据保留，二进制回滚不能恢复已删除数据。
 
 串行控制器按同基础版本的远端 TAG/Release **数字**最大 N 加一，无记录时从 1 开始；失败 TAG 和历史 TAG 保留并占号。解析器不预留编号，发布也不自动更新上游。未来明确同步新基础时，在同一轮更新 `scripts/manual-release.py` 的 pin、测试及文档，核实最终候选祖先关系。
 

@@ -82,7 +82,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 needs = [needs]
             return set(needs).union(*(dependencies(need) for need in needs))
 
-        for name in ('build-frontend', 'build-binaries', 'build-reauth-runtime', 'release', 'sync-version-file'):
+        for name in ('build-frontend', 'build-binaries', 'build-reauth-runtime', 'release'):
             self.assertTrue(validations <= dependencies(name), name)
         self.assertTrue(any('upstream_release.verify_artifacts(' in step.get('run', '')
                             for step in jobs['release']['steps']))
@@ -212,8 +212,24 @@ class ReleaseMatrixTest(unittest.TestCase):
             self.assertEqual((context / 'THIRD_PARTY_NOTICES.md').read_text(), Path('THIRD_PARTY_NOTICES.md').read_text())
             self.assertEqual((context / 'LICENSES/BEpusdt-GPL-3.0.txt').read_text(), Path('LICENSES/BEpusdt-GPL-3.0.txt').read_text())
 
+    def test_tag_push_requires_committed_version_to_match_tag(self):
+        release.VERSION_FILE.write_text('9.8.6\n')
+        args = argparse.Namespace(ref='v9.8.7', dry_run=False, simple=False, allow_version_mismatch=False)
+        with patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            with self.assertRaisesRegex(ValueError, "is '9.8.6', expected '9.8.7'"):
+                release.plan(args)
+
+    def test_manual_release_of_older_tag_warns_and_uses_tag_version(self):
+        release.VERSION_FILE.write_text('9.8.6\n')
+        args = argparse.Namespace(ref='v9.8.7', dry_run=False, simple=False, allow_version_mismatch=True)
+        with patch.dict(os.environ, {'GITHUB_OUTPUT': 'outputs'}), patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
+            release.plan(args)
+        output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
+        self.assertEqual(output['version'], '9.8.7')
+        self.assertEqual(release.VERSION_FILE.read_text(), '9.8.7\n')
+
     def test_plan_requires_a_tag_for_publication(self):
-        args = argparse.Namespace(ref='main', dry_run=False, simple=False)
+        args = argparse.Namespace(ref='main', dry_run=False, simple=False, allow_version_mismatch=False)
         with patch.object(subprocess, 'check_output', return_value='a' * 40 + '\n'):
             with self.assertRaisesRegex(ValueError, 'version tag'):
                 release.plan(args)
@@ -303,7 +319,9 @@ class ReleaseMatrixTest(unittest.TestCase):
                 self.assertNotIn(':latest', log)
                 self.assertNotRegex(log, r':9(?:\.8)?(?:\s|$)')
         workflow = yaml.safe_load((WORKFLOW_ARCHIVE / 'release.yml').read_text())
-        self.assertIn("prerelease != 'true'", workflow['jobs']['sync-version-file']['if'])
+        # Both stable and prerelease tags must already contain VERSION; no
+        # post-release writer may mutate the default branch.
+        self.assertNotIn("sync-version-file", workflow["jobs"])
         notification = next(step for step in workflow['jobs']['release']['steps'] if step.get('name') == 'Send Telegram Notification')
         self.assertIn("prerelease != 'true'", notification['if'])
 

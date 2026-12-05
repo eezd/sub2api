@@ -62,3 +62,30 @@ Forgejo fork its definition is preserved at
 without activating GitHub Actions; only the two manual Forgejo delivery workflows
 are scanned. The upstream unit/integration fixtures remain in the source tree.
 The historical evidence above is not acceptance of a new fork build.
+
+`legacy-github-actions/vip-auto-credit.yml` remains the original reusable
+release-check snapshot used by the archived release workflow. The newer upstream
+standalone VIP/payment-admission workflow is preserved separately at
+`upstream-v2.27.1/vip-auto-credit.yml`; neither location is scanned by Actions.
+
+## Issue 1032 payment fulfillment cancellation
+
+[payment-fulfillment-cancellation.yml](payment-fulfillment-cancellation.yml)
+preserves the completed fixed-baseline workflow from
+[PR #1033](https://github.com/ranxi2001/sub2api/pull/1033), byte for byte.
+Candidate `110fc0079754eb854e008a8330f42ba328d708d3` passed the strict
+three-root/four-assertion behavioral RED against
+`cf4e7b5085fa81396ee087282b3913efd88b9595`, then all ten new regression roots
+and selected sibling regressions with race detection, including PostgreSQL
+coupon coverage, in [run 45177612498](https://github.com/ranxi2001/sub2api/actions/runs/45177612498/job/137702821752).
+[Artifact 14821140263](https://github.com/ranxi2001/sub2api/actions/runs/45177612498/artifacts/14821140263)
+contains `source.txt`, `red.log` and `green.log`.
+
+This directory does not run in Actions. Historical reproduction requires
+restoring the workflow to `.github/workflows/` on a task branch and checking
+the frozen source/fixtures, assertion line numbers, toolchain and PostgreSQL
+setup; the archived configuration is not guaranteed to run on later source.
+Tests remain in place for main CI. At archive time two full-CI jobs were still
+pending: this focused evidence does not establish overall acceptance or
+acceptance of the archive commit. Scope remains Refs #1032; historical recovery,
+manual-compensation handling and the original incident remain unresolved.

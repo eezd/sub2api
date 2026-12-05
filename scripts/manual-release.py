@@ -26,8 +26,8 @@ HEX = re.compile(r'[0-9a-f]{40}')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'v([0-9]+\.[0-9]+\.[0-9]+)-custom\.([0-9]+)')
 # Update only after an explicitly approved integration of a new official upstream release.
-UPSTREAM_TAG = 'v2.24.1'
-UPSTREAM_COMMIT = '0755d5ef037f64d203828d0edcc513764b69e1d2'
+UPSTREAM_TAG = 'v2.27.1'
+UPSTREAM_COMMIT = '6370e91c3c96ae052bd911f34de07e1f4df98333'
 WORKFLOW = 'release.yml'
 LEGACY_WORKFLOW = 'sub2api-manual-release.yml'
 CONTEXT_KEYS = ('source_branch_head', 'release_inputs', 'control_sha', 'release_run_id', 'release_request_id')

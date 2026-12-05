@@ -18,6 +18,7 @@ on:
       - 'backend/internal/pkg/xai/**'
       - 'backend/internal/repository/account_repo.go'
       - 'backend/internal/repository/account_repo_integration_test.go'
+      - 'backend/internal/repository/account_repo_issue1126_integration_test.go'
       - 'backend/internal/repository/scheduler_cache.go'
       - 'backend/internal/repository/scheduled_test_repo.go'
       - 'backend/internal/repository/integration_harness_test.go'
@@ -26,6 +27,8 @@ on:
       - 'backend/internal/repository/grok_scheduled_persistence_integration_test.go'
       - '.github/workflows/issue817-grok-persistence.yml'
       - '.github/scripts/issue817-race-gate.sh'
+      - '.github/scripts/issue817-billing-adapter.go.txt'
+      - '.github/scripts/prepare-issue1126-auth-red-fixture.sh'
 
 permissions:
   contents: read
@@ -96,9 +99,14 @@ jobs:
             printf '%s %s %s\n' "$original" "$source" "$expected_blob" > evidence/original-blob.txt
             git show "$original:$source" > "$source"
             test "$(git hash-object "$source")" = "$expected_blob"
+            if [ "$source" = backend/internal/repository/account_repo.go ]; then
+              # Unrelated candidate-only #1126 tests need a newer OpenAI CAS
+              # seam. Keep the old Grok business oracle and production source.
+              bash .github/scripts/prepare-issue1126-auth-red-fixture.sh "$original" . "$EXPECTED_HEAD" evidence | tee evidence/issue1126-fixture-isolation.txt
+            fi
             if [ "$BEHAVIOR" = red ]; then
-              # The pinned observer predates Ciallo. Retain its behavior and add
-              # only the candidate's zero-value field required by ciallo.go.
+              # Keep the historical observer business code. Add only the
+              # zero-value struct fields required by current helper callers.
               python3 - <<'PY'
           from pathlib import Path
           import subprocess
@@ -110,8 +118,21 @@ jobs:
           anchor = b'\tmodelTraceAccounts        sync.Map\n'
           if candidate.count(field) != 1 or field in historical or historical.count(anchor) != 1:
               raise SystemExit('unexpected Ciallo compatibility field or historical struct')
-          path.write_bytes(historical.replace(anchor, anchor + field, 1))
+          old_options = b'type AccountTestOptions struct {\n\tImageDataURL string\n\tAudioDataURL string\n}\n'
+          current_options = b'type AccountTestOptions struct {\n\tImageDataURL string\n\tAudioDataURL string\n\tGroupID      int64\n\tPlatform     string\n}\n'
+          if historical.count(old_options) != 1 or candidate.count(current_options) != 1:
+              raise SystemExit('unexpected historical or candidate AccountTestOptions shape')
+          compatible = historical.replace(anchor, anchor + field, 1).replace(old_options, current_options, 1)
+          if compatible.replace(field, b'', 1).replace(current_options, old_options, 1) != historical:
+              raise SystemExit('compatibility overlay changed historical observer business code')
+          expected = subprocess.check_output(['git', 'hash-object', '--stdin'], input=compatible).strip()
+          path.write_bytes(compatible)
+          actual = subprocess.check_output(['git', 'hash-object', str(path)]).strip()
+          if actual != expected:
+              raise SystemExit('historical compatibility blob mismatch')
+          Path('evidence/observer-compile-compatibility-blob.txt').write_bytes(expected + b'\n')
           PY
+              git diff --exit-code HEAD -- '*test.go'
             else
               # The pinned repository predates the OpenAI rotation CAS tests.
               fixture=backend/internal/repository/account_repo_temp_unsched_test.go
@@ -122,6 +143,12 @@ jobs:
               routing=2c69cefb93828e2bdefc413b4df058f3a342c7e1
               git diff "$routing^" "$routing" -- "$source" > evidence/routing-field.patch
               git apply evidence/routing-field.patch
+              # Adapt only the billing API signatures. The Grok rate-limit and
+              # stale-edit behavior under test comes from the pinned repository.
+              sed -i -e 's/UpdateWithAccountBillingSettings(/historicalUpdateWithAccountBillingSettings(/g' \
+                -e 's/UpdateUpstreamBillingProbeSnapshot(/historicalUpdateUpstreamBillingProbeSnapshot(/g' \
+                -e 's/lockAndMergeAccountProbeExtra(/historicalLockAndMergeAccountProbeExtra(/g' "$source"
+              cp .github/scripts/issue817-billing-adapter.go.txt backend/internal/repository/issue817_billing_compat.go
             fi
             git diff "$original" -- "$source" > evidence/red-compile-compatibility.diff
             git diff --stat > evidence/red-source-diff.txt

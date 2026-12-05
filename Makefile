@@ -18,6 +18,27 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ChatView.spec.ts \
 	src/views/user/__tests__/ImageWorkbenchView.spec.ts \
 	src/components/chat/__tests__/ChatMessage.spec.ts \
+	src/components/admin/operations/__tests__/AccountOpsBalanceStatus.spec.ts \
+	src/api/__tests__/admin.accountOps.spec.ts \
+	src/views/admin/__tests__/AccountOpsView.spec.ts \
+	src/components/account/__tests__/AccountTodayStatsCell.spec.ts \
+	src/components/account/__tests__/UsageProgressBar.spec.ts \
+	src/components/admin/account/__tests__/AccountStatsModal.spec.ts \
+	src/components/auth/__tests__/PendingOAuthCreateAccountForm.spec.ts \
+	src/components/common/__tests__/HelpTooltip.spec.ts \
+	src/components/common/__tests__/ProxySelector.accountCount.spec.ts \
+	src/router/__tests__/mcp-route.spec.ts \
+	src/utils/__tests__/accountUsageRefresh.spec.ts \
+	src/utils/__tests__/featureFlags.spec.ts \
+	src/views/admin/__tests__/AccountsView.priorityColumn.spec.ts \
+	src/views/admin/__tests__/AccountsView.schedulerScore.spec.ts \
+	src/views/admin/__tests__/AccountsView.selectAllResults.spec.ts \
+	src/views/admin/__tests__/AccountsView.sparkShadow.spec.ts \
+	src/views/admin/__tests__/AccountsView.usageWindowsHint.spec.ts \
+	src/views/admin/__tests__/ChannelsView.exposeResponseModel.spec.ts \
+	src/views/auth/__tests__/MCPLoginRedirect.spec.ts \
+	src/views/auth/__tests__/MCPOAuthAuthorizeView.spec.ts \
+	src/views/user/__tests__/MCPView.spec.ts \
 	src/components/settings/ModelPlazaCurrencySettings.spec.ts \
 	src/utils/__tests__/plazaCurrency.spec.ts \
 	src/components/modelPlaza/__tests__/ModelPlazaContent.currency.spec.ts \
@@ -34,6 +55,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/admin/__tests__/UsersView.spec.ts \
 	src/components/user/__tests__/UserLiveUsageCell.spec.ts \
 	src/components/common/__tests__/NewFeatureBadge.spec.ts \
+	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/group/__tests__/GroupAntiDistillationSettings.spec.ts \
 	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
 	src/views/admin/__tests__/channelPricingTransfer.spec.ts \
@@ -97,8 +119,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/stores/__tests__/supportTickets.spec.ts \
 	src/views/admin/__tests__/ChannelMonitorView.modeSwitch.spec.ts \
 	src/views/admin/__tests__/AccountQualityView.spec.ts \
+	src/views/admin/__tests__/AccountsView.lite.spec.ts \
+	src/api/__tests__/admin.accounts.upstreamBillingProbe.spec.ts \
 	src/views/admin/__tests__/AccountsView.bulkEdit.spec.ts \
 	src/views/admin/__tests__/AccountsView.declarationRefresh.spec.ts \
+	src/views/admin/__tests__/AccountsView.newAPIConfig.spec.ts \
 	src/utils/__tests__/accountUpstreamModelAutoSync.spec.ts \
 	src/utils/__tests__/qualityRulePatch.spec.ts \
 	src/components/admin/operations/__tests__/QualityOwnershipReview.spec.ts \
@@ -111,6 +136,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/EditAccountModal.autoBPS.spec.ts \
 	src/stores/__tests__/accountQuality.spec.ts \
 	src/api/__tests__/observerUsage.spec.ts \
+	src/components/settings/ErrorRequestSettings.spec.ts \
+	src/components/admin/usage/__tests__/ErrorRequestInsights.spec.ts \
+	src/views/admin/ops/utils/__tests__/opsErrorReportLink.spec.ts \
+	src/router/__tests__/ops-error-report-link.spec.ts \
+	src/views/auth/__tests__/LoginView.spec.ts \
 	src/views/admin/__tests__/UsageView.spec.ts \
 	src/components/common/__tests__/DateRangePicker.rolling24h.spec.ts \
 	src/components/common/__tests__/DateRangePicker.spec.ts \
@@ -118,9 +148,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/common/__tests__/DateRangePicker.midnight.spec.ts \
 	src/components/admin/usage/__tests__/UsageStatsCards.spec.ts \
 	src/components/admin/usage/__tests__/UsageCleanupDialog.spec.ts \
+	src/components/usage/__tests__/UsageApiGuide.spec.ts \
 	src/views/user/__tests__/UsageView.spec.ts \
-	src/components/usage/__tests__/TrafficPanel.spec.ts \
-	src/api/__tests__/traffic.spec.ts \
 	src/views/user/__tests__/UsageEntryView.spec.ts \
 	src/components/admin/usage/__tests__/UsageFilters.spec.ts \
 	src/components/admin/usage/__tests__/LatencyObservabilityPanel.spec.ts \
@@ -155,6 +184,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/account/__tests__/CNProviderQuotaCell.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.spec.ts \
 	src/components/account/__tests__/EditAccountModal.spec.ts \
+	src/components/account/__tests__/accountRpm.spec.ts \
 	src/components/account/__tests__/credentialsBuilder.spec.ts \
 	src/components/account/__tests__/OpenCodeGoProtocolRulesEditor.spec.ts \
 	src/components/keys/__tests__/BulkEditKeysModal.spec.ts \
@@ -171,6 +201,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/PaymentView.spec.ts \
 	src/views/user/__tests__/PaymentResultView.spec.ts \
 	src/views/user/__tests__/ChannelStatusView.mode.spec.ts \
+	src/components/user/UserAutoCredit.spec.ts \
+	src/views/user/__tests__/RedeemView.spec.ts \
 	src/components/user/profile/__tests__/ProfileInfoCard.spec.ts \
 	src/components/settings/ServerlessSettings.spec.ts \
 	src/components/settings/AccountPerformanceSettings.spec.ts \
