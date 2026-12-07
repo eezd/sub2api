@@ -680,8 +680,11 @@ class Version:
             require(source.forgejo_asset(assets[name], file) == self.hashes[name], 'Forgejo 附件 SHA256 不匹配：' + name)
 
     def check_release(self, release):
+        # GitHub may store Markdown with CRLF; preserve every other content difference.
+        body = release.get('body')
         require(release.get('tag_name') == self.tag and release.get('name') == self.title and
-                release.get('body') == self.body and release.get('prerelease') is False and
+                isinstance(body, str) and body.replace('\r\n', '\n') == self.body.replace('\r\n', '\n') and
+                release.get('prerelease') is False and
                 type(release.get('draft')) is bool, 'GitHub 同名 Release 身份、标题或正文冲突')
 
     def sync(self, target):

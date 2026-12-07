@@ -198,7 +198,10 @@ class SyncCustomVersionTests(SyncFixture):
     def test_legacy_no_schema_completed_version_keeps_original_sync_contract(self):
         self.validate_custom_version(None)
 
-    def validate_custom_version(self, schema):
+    def test_existing_completed_release_reuses_crlf_body_without_writes(self):
+        self.validate_custom_version(5, existing=True)
+
+    def validate_custom_version(self, schema, existing=False):
         tag = 'v2.22.0-custom.20'
         sha = 'a' * 40
         packages = {name: ('synthetic-package-' + name).encode() for name in self.module['package_names'](tag)}
@@ -216,7 +219,7 @@ class SyncCustomVersionTests(SyncFixture):
         build = json.dumps(metadata).encode()
         contents = packages | {'SHA256SUMS': sums, 'build.json': build, 'release-complete.json': json.dumps(dict(
             version=tag, source_sha=sha, build_sha256=hashlib.sha256(build).hexdigest())).encode()}
-        entry = dict(tag_name=tag, name=tag, body='synthetic release', draft=False, prerelease=False,
+        entry = dict(tag_name=tag, name=tag, body='## Synthetic\n\n- Release\n', draft=False, prerelease=False,
                      assets=[{'name': name} for name in contents])
         source, target, snapshot = MagicMock(), MagicMock(), MagicMock()
         snapshot.commit.return_value = sha
@@ -230,19 +233,59 @@ class SyncCustomVersionTests(SyncFixture):
         source.forgejo_asset.side_effect = asset
         target.github_asset.side_effect = asset
         target.upload.side_effect = lambda _release, name, _path: {'name': name}
-        target.json.side_effect = [dict(entry, id=1, draft=True), dict(entry, id=1)]
-        verify_image, process = MagicMock(return_value=False), MagicMock()
+        response = dict(entry, id=1, body=entry['body'].replace('\n', '\r\n'))
+        target.json.side_effect = [dict(response, draft=True), response]
+        target.pages.return_value = [dict(name=name, state='uploaded')
+                                     for name in contents if name != 'release-complete.json']
+        verify_image, process = MagicMock(return_value=existing), MagicMock()
         with patch.dict(self.module, auth_file=lambda: str(self.directory / 'auth.json'),
                         verify_image=verify_image, public_image=MagicMock(), run=process), redirect_stdout(io.StringIO()):
-            version = self.module['Version'](tag, entry, self.directory, source, target, snapshot, None)
+            version = self.module['Version'](tag, entry, self.directory, source, target, snapshot,
+                                             response if existing else None)
             version.sync(target)
-        self.assertEqual(target.upload.call_count, 8)  # six packages + sums + build; no Forgejo-only marker
-        self.assertEqual({call.args[1] for call in target.upload.call_args_list}, set(contents) - {'release-complete.json'})
+        if existing:
+            target.upload.assert_not_called()
+            target.json.assert_not_called()  # do not rewrite the published body or status
+            process.assert_not_called()  # the already verified image is not copied again
+        else:
+            self.assertEqual(target.upload.call_count, 8)  # six packages + sums + build; no Forgejo-only marker
+            self.assertEqual({call.args[1] for call in target.upload.call_args_list}, set(contents) - {'release-complete.json'})
+            self.assertEqual(process.call_count, 1)
+            self.assertIn('--all', process.call_args.args[0])
+            self.assertIn('--preserve-digests', process.call_args.args[0])
         self.assertIn('ghcr.io/eezd/sub2api:' + tag, version.target_image)
-        self.assertEqual(process.call_count, 1)
-        self.assertIn('--all', process.call_args.args[0])
-        self.assertIn('--preserve-digests', process.call_args.args[0])
         snapshot.commit.assert_called_once_with('refs/tags/' + tag)
+
+    def test_existing_release_accepts_only_crlf_lf_body_differences(self):
+        cls = self.module['Version']
+        version = cls.__new__(cls)
+        version.tag = version.title = 'v2.24.1-custom.2'
+        version.body = '## Other\n\n- First\n- Second\n'
+        release = dict(tag_name=version.tag, name=version.title,
+                       body=version.body.replace('\n', '\r\n'), draft=False, prerelease=False)
+        for draft in (False, True):
+            with self.subTest(draft=draft):
+                version.check_release(dict(release, draft=draft))
+        # Either endpoint may use CRLF; do not mutate the source body.
+        version.body, release['body'] = release['body'], version.body
+        version.check_release(release)
+        self.assertIn('\r\n', version.body)
+
+    def test_release_conflicts_remain_strict(self):
+        cls = self.module['Version']
+        version = cls.__new__(cls)
+        version.tag = version.title = 'v2.24.1-custom.2'
+        version.body = '## Other\n\n- First\n'
+        release = dict(tag_name=version.tag, name=version.title, body=version.body,
+                       draft=False, prerelease=False)
+        for change in ({'tag_name': 'v2.24.1-custom.3'}, {'name': 'renamed'},
+                       {'body': version.body + ' '}, {'body': version.body.rstrip('\n')},
+                       {'body': version.body.replace('First', 'Changed')},
+                       {'body': version.body.replace('\n', '\r')}, {'body': None},
+                       {'prerelease': True}, {'draft': 0}):
+            with self.subTest(change=change):
+                with self.assertRaisesRegex(RuntimeError, '身份、标题或正文冲突'):
+                    version.check_release(release | change)
 
     def test_legacy_missing_marker_is_reported_nonzero_and_bare_custom_tag_not_pushed(self):
         legacy, bare = 'v2.22.0-custom.1', 'v2.22.0-custom.2'
