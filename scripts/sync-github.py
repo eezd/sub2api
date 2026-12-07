@@ -35,12 +35,37 @@ GITHUB_DOWNLOAD_HOSTS = ('release-assets.githubusercontent.com', 'objects.github
 VERSION = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-custom\.[0-9]+')
 SHA = re.compile(r'[0-9a-f]{40}')
 HASH = re.compile(r'[0-9a-f]{64}')
+GITHUB_RELEASE_BODY_LIMIT = 125_000
+GITHUB_RELEASE_BODY_SAFE_LIMIT = 124_000
 PLATFORMS = ('linux/amd64', 'linux/arm64')
 BUILD = 'build.json'
 COMPLETE = 'release-complete.json'
 SUMS = 'SHA256SUMS'
 TOKENS = ('FORGEJO_RELEASE_TOKEN', 'FORGEJO_TOKEN', 'GITHUB_TOKEN', 'GITEA_TOKEN',
           'GITEA_RELEASE_TOKEN', 'GH_TOKEN', 'RELEASE_TOKEN', 'MIRROR_TOKEN')
+
+
+def github_release_body(body, tag):
+    if len(body) <= GITHUB_RELEASE_BODY_LIMIT:
+        return body
+    # GitHub rejects release bodies above 125,000 characters. Keep a margin and
+    # cut only at a Markdown paragraph/line boundary; the Forgejo copy stays intact.
+    body = body.replace('\r\n', '\n')
+    forgejo_web = FORGEJO_API.removesuffix('/api/v1')
+    url = f'{forgejo_web}/{FORGEJO_OWNER}/{FORGEJO_REPO}/releases/tag/{urllib.parse.quote(tag, safe="")}'
+    suffix = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
+              f'The complete original notes are available on [Forgejo]({url}).\n')
+    prefix_limit = GITHUB_RELEASE_BODY_SAFE_LIMIT - len(suffix)
+    # Cut at a line boundary (prefer a paragraph boundary when nearby).
+    line_boundary = body.rfind('\n', 0, prefix_limit)
+    paragraph_boundary = body.rfind('\n\n', 0, prefix_limit)
+    boundary = paragraph_boundary if paragraph_boundary >= line_boundary - 2_000 else line_boundary
+    if boundary < 0:
+        boundary = prefix_limit
+    rendered = body[:boundary].rstrip() + suffix
+    require(len(rendered) <= GITHUB_RELEASE_BODY_SAFE_LIMIT,
+            'Truncated GitHub Release body exceeds the safe character limit')
+    return rendered
 
 
 # Keep sync self-contained like RawMark; release controllers still use delivery_ci/gitea_http.
@@ -636,6 +661,7 @@ class Version:
         self.title = release['name']
         self.body = release['body']
         require(isinstance(self.title, str) and isinstance(self.body, str), 'Forgejo Release 标题或正文无效')
+        self.target_body = github_release_body(self.body, tag)
         assets = index(release['assets'], 'name', 'Forgejo 附件')
         require({BUILD, COMPLETE, SUMS} <= assets.keys(), '正式版本缺少发布元数据或验收证明')
         build, build_hash = completed_metadata(tag, assets, self.path, source, snapshot)
@@ -683,7 +709,7 @@ class Version:
         # GitHub may store Markdown with CRLF; preserve every other content difference.
         body = release.get('body')
         require(release.get('tag_name') == self.tag and release.get('name') == self.title and
-                isinstance(body, str) and body.replace('\r\n', '\n') == self.body.replace('\r\n', '\n') and
+                isinstance(body, str) and body.replace('\r\n', '\n') == self.target_body.replace('\r\n', '\n') and
                 release.get('prerelease') is False and
                 type(release.get('draft')) is bool, 'GitHub 同名 Release 身份、标题或正文冲突')
 
@@ -692,7 +718,7 @@ class Version:
         if release is None:
             release = target.json('/releases', '创建 GitHub 草稿', method='POST',
                                   payload={'tag_name': self.tag, 'target_commitish': self.sha, 'name': self.title,
-                                           'body': self.body, 'draft': True, 'prerelease': False})
+                                           'body': self.target_body, 'draft': True, 'prerelease': False})
             self.check_release(release)
             require(release['draft'] is True, 'GitHub 未返回草稿状态')
             self.target_path = '/releases/' + str(release['id'])

@@ -92,6 +92,36 @@ class StandaloneSyncTests(SyncFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(other.exists())
 
+    def test_long_release_body_is_bounded_at_markdown_boundary_and_links_full_forgejo_notes(self):
+        original = ('## Release notes\n\n' + ''.join(f'- Change {i:06d}: details.\n' for i in range(12_000)))
+        self.assertGreater(len(original), self.module['GITHUB_RELEASE_BODY_LIMIT'])
+        tag = 'v2.27.1-custom.1'
+        rendered = self.module['github_release_body'](original, tag)
+        self.assertLessEqual(len(rendered), self.module['GITHUB_RELEASE_BODY_SAFE_LIMIT'])
+        self.assertTrue(rendered.startswith('## Release notes\n\n- Change 000000: details.\n'))
+        marker = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
+                  'The complete original notes are available on [Forgejo]('
+                  f'https://git.134333.xyz/eezd/sub2api/releases/tag/{tag}).\n')
+        self.assertTrue(rendered.endswith(marker))
+        prefix = rendered[:-len(marker)]
+        self.assertTrue(prefix.endswith('details.'))
+        self.assertNotIn('Change 011999', rendered)
+        self.assertEqual(original.count('\n'), 12_002)  # caller-owned Forgejo body is unchanged
+
+        version = self.module['Version'].__new__(self.module['Version'])
+        version.tag = tag
+        version.title = tag
+        version.body = original
+        version.target_body = rendered
+        accepted = dict(tag_name=tag, name=tag, body=rendered, draft=True, prerelease=False)
+        version.check_release(accepted)
+        with self.assertRaisesRegex(RuntimeError, '正文冲突'):
+            version.check_release(dict(accepted, body=original))
+
+    def test_release_body_under_github_limit_is_preserved_exactly(self):
+        body = '## Notes\r\n\r\n- Keep this content and line ending.\r\n'
+        self.assertEqual(self.module['github_release_body'](body, 'v2.24.1-custom.2'), body)
+
     def test_missing_secrets_fail_before_any_remote_operation(self):
         with patch.object(subprocess, 'run') as process:
             with self.assertRaisesRegex(RuntimeError, 'Missing Actions Secret'):
@@ -195,14 +225,19 @@ class SyncCustomVersionTests(SyncFixture):
     def test_new_custom_version_validates_and_copies_six_packages_and_oci(self):
         self.validate_custom_version(5)
 
+    def test_new_custom_version_truncates_oversized_github_description(self):
+        body = '## Synthetic notes\n\n' + ''.join(f'- Change {index:06d}\n' for index in range(20_000))
+        self.validate_custom_version(5, body=body)
+
     def test_legacy_no_schema_completed_version_keeps_original_sync_contract(self):
         self.validate_custom_version(None)
 
     def test_existing_completed_release_reuses_crlf_body_without_writes(self):
         self.validate_custom_version(5, existing=True)
 
-    def validate_custom_version(self, schema, existing=False):
+    def validate_custom_version(self, schema, existing=False, body=None):
         tag = 'v2.22.0-custom.20'
+        body = body if body is not None else '## Synthetic\n\n- Release\n'
         sha = 'a' * 40
         packages = {name: ('synthetic-package-' + name).encode() for name in self.module['package_names'](tag)}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in packages.items()}
@@ -219,7 +254,7 @@ class SyncCustomVersionTests(SyncFixture):
         build = json.dumps(metadata).encode()
         contents = packages | {'SHA256SUMS': sums, 'build.json': build, 'release-complete.json': json.dumps(dict(
             version=tag, source_sha=sha, build_sha256=hashlib.sha256(build).hexdigest())).encode()}
-        entry = dict(tag_name=tag, name=tag, body='## Synthetic\n\n- Release\n', draft=False, prerelease=False,
+        entry = dict(tag_name=tag, name=tag, body=body, draft=False, prerelease=False,
                      assets=[{'name': name} for name in contents])
         source, target, snapshot = MagicMock(), MagicMock(), MagicMock()
         snapshot.commit.return_value = sha
@@ -233,7 +268,7 @@ class SyncCustomVersionTests(SyncFixture):
         source.forgejo_asset.side_effect = asset
         target.github_asset.side_effect = asset
         target.upload.side_effect = lambda _release, name, _path: {'name': name}
-        response = dict(entry, id=1, body=entry['body'].replace('\n', '\r\n'))
+        response = dict(entry, id=1, body=self.module['github_release_body'](body, tag).replace('\n', '\r\n'))
         target.json.side_effect = [dict(response, draft=True), response]
         target.pages.return_value = [dict(name=name, state='uploaded')
                                      for name in contents if name != 'release-complete.json']
@@ -249,6 +284,9 @@ class SyncCustomVersionTests(SyncFixture):
             process.assert_not_called()  # the already verified image is not copied again
         else:
             self.assertEqual(target.upload.call_count, 8)  # six packages + sums + build; no Forgejo-only marker
+            create_payload = next(call.kwargs['payload'] for call in target.json.call_args_list
+                                  if call.kwargs.get('method') == 'POST')
+            self.assertEqual(create_payload['body'], version.target_body)
             self.assertEqual({call.args[1] for call in target.upload.call_args_list}, set(contents) - {'release-complete.json'})
             self.assertEqual(process.call_count, 1)
             self.assertIn('--all', process.call_args.args[0])
@@ -261,6 +299,7 @@ class SyncCustomVersionTests(SyncFixture):
         version = cls.__new__(cls)
         version.tag = version.title = 'v2.24.1-custom.2'
         version.body = '## Other\n\n- First\n- Second\n'
+        version.target_body = self.module['github_release_body'](version.body, version.tag)
         release = dict(tag_name=version.tag, name=version.title,
                        body=version.body.replace('\n', '\r\n'), draft=False, prerelease=False)
         for draft in (False, True):
@@ -276,6 +315,7 @@ class SyncCustomVersionTests(SyncFixture):
         version = cls.__new__(cls)
         version.tag = version.title = 'v2.24.1-custom.2'
         version.body = '## Other\n\n- First\n'
+        version.target_body = self.module['github_release_body'](version.body, version.tag)
         release = dict(tag_name=version.tag, name=version.title, body=version.body,
                        draft=False, prerelease=False)
         for change in ({'tag_name': 'v2.24.1-custom.3'}, {'name': 'renamed'},
