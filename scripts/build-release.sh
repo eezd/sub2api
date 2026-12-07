@@ -14,7 +14,8 @@ export SUB2API_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2a
 export SUB2API_TEST_REDIS_URL='redis://redis:6379/0'
 export PROMPT_AUDIT_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2api_audit?sslmode=disable'
 export PROMPT_AUDIT_TEST_REDIS_ADDR='redis:6379'
-make -C backend test-integration
+# The repository suite exceeds Go's default 10m package budget with fresh databases.
+make -C backend test-integration TEST_FLAGS='-timeout=30m'
 pnpm --dir frontend run build
 
 bash /work/package.sh /work/output

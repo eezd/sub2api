@@ -39,6 +39,68 @@ func TestAnonymousSlidingWindowBanExpiryAndUnban(t *testing.T) {
 	require.NoError(t, client.Ping(ctx).Err())
 }
 
+func TestAnonymousFailureScriptConcurrentAtomicity(t *testing.T) {
+	m, _, client := testManager(t, func(c *Config) {
+		c.AnonymousAPI.Enabled = true
+		c.AnonymousAPI.Threshold = 10
+		c.AnonymousAPI.MaxTrackedIPs = 100
+	})
+	// miniredis serializes fresh Lua VMs; this tests atomicity, not the
+	// manager's production 150ms fail-open budget (covered in audit_test.go).
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg, err := m.Config(ctx)
+	require.NoError(t, err)
+	policy := cfg.AnonymousAPI
+	network := AnonymousNetwork("2001:4860:4860::8888")
+	keys := anonymousKeys(network)
+	type outcome struct {
+		values []any
+		err    error
+	}
+	results := make(chan outcome, 100)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func(event int) {
+			defer wg.Done()
+			<-start
+			values, err := anonymousFailureScript.Run(ctx, client, keys, network,
+				policy.WindowSeconds, policy.Threshold, policy.BanSeconds,
+				policy.MaxTrackedIPs, fmt.Sprintf("event-%d", event), "missing").Slice()
+			results <- outcome{values: values, err: err}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	var ban string
+	beforeBan := 0
+	for result := range results {
+		require.NoError(t, result.err)
+		require.Len(t, result.values, 2)
+		value, ok := result.values[0].(string)
+		require.True(t, ok)
+		if value == "" {
+			beforeBan++
+			continue
+		}
+		if ban == "" {
+			ban = value
+		}
+		require.Equal(t, ban, value, "concurrent requests must share one ban generation")
+	}
+	require.NotEmpty(t, ban)
+	require.Equal(t, policy.Threshold-1, beforeBan)
+	count, err := client.ZCard(ctx, anonymousPrefix+"bans").Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, count)
+	remaining, err := client.Exists(ctx, keys[1]).Result()
+	require.NoError(t, err)
+	require.Zero(t, remaining, "creating a ban must clear its failure window")
+}
+
 func TestAnonymousAtomicCapacityWhitelistAndFailure(t *testing.T) {
 	m, server, client := testManager(t, func(c *Config) {
 		c.AnonymousAPI.Enabled = true
@@ -47,12 +109,12 @@ func TestAnonymousAtomicCapacityWhitelistAndFailure(t *testing.T) {
 		c.Whitelist = []string{"9.9.9.0/24"}
 	})
 	ctx := context.Background()
-	var wg sync.WaitGroup
+	// Keep manager policy/error coverage independent of the emulator's burst
+	// latency; the script's 100-way atomicity is checked separately above.
 	for i := 0; i < 100; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); _, _ = m.AnonymousFailure(ctx, "2001:4860:4860::8888", "missing") }()
+		_, err := m.AnonymousFailure(ctx, "2001:4860:4860::8888", "missing")
+		require.NoError(t, err)
 	}
-	wg.Wait()
 	bans, e := m.AnonymousBans(ctx)
 	require.NoError(t, e)
 	require.Len(t, bans, 1)

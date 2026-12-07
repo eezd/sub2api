@@ -51,6 +51,7 @@ Job 使用账号可用的 `docker` 标签和临时目录，不绑定 Runner 名�
 - 固定源码用 `git archive` / `docker cp` 传入非 root `node` 候选，无 `.git`、发布凭据、父证书、生产 socket 或宿主 bind mount，保留 `--cap-drop=ALL`、`no-new-privileges`。数据库、Redis、网络均为隔离夹具。
 - 保留前端 lint/typecheck/重点测试、后端单元/集成/lint、六包与双架构 OCI、Linux amd64 裸二进制版本/health/setup/login/内嵌 UI 检查。另将**最终 OCI 原件**的 Linux amd64 分支转换为本任务 Docker archive，导入既有非生产 TLS 引擎，以镜像默认 ENTRYPOINT、无网络及有限资源运行 `-version`，核对版本和完整源码 SHA；不覆盖入口或直接调用二进制，不重建、也不提前推 Registry。失败不得生成新完成元数据。该检查覆盖入口权限/降权路径，但不是最终镜像的数据库、health 或旧库升级自动验收；既有裸二进制集成门禁继续保留。另五包是交叉编译；ARM64 OCI 不等于 ARM64 原生运行验收。逐次记录实际 skip 和执行范围，不能声称全部测试均未跳过。
 - 发布控制保持 `umask 077` 保护凭据和临时目录；只为公开镜像上下文保留源码文件 mode，Dockerfile 对入口脚本显式 `COPY --chmod=0755`。不能依赖 `chmod +x` 将0600修成0755，否则降权后 shell 无法读取0711脚本。回归在077下检查上下文权限、最终镜像默认入口以及失败阻断。
+- 集成测试命令为 `make -C backend test-integration TEST_FLAGS='-timeout=30m'`，为每个 Go 测试包设置有界总预算。隔离全量 repository 复现表明默认10分钟在1552个顶层用例累计583秒后耗尽；不是最后一个迁移子测试独自卡死。保留完整 `./...`、所有断言、用例自身上下文超时及失败即停，不用全局无限等待或重试代替容量预算。此设置不改变生产请求/Redis的超时。
 - 候选失败时，将完整候选日志按 8192 字节分块、逐块 `repr` 转义后写入 Actions 日志，保留最早的失败用例/错误和后续栈；不是只保留最后 8192 字节。候选输出不作为工作流命令解释，不能注入发布凭据；临时原始日志仍随任务清理，不作为 Release 附件。
 - 正常异常由控制器 finally 清理，工作流 `always()` 再按本次 run/attempt 精确兜底；只删除确切容器（含最终镜像检查容器）、匿名卷、网络、候选及检查镜像、builder/context 和临时目录。取消不保证进程 finally 执行，因此不能只依赖 Python 栈清理。禁止全局 prune、共享服务重启、Generic 暂存、原件分片、checkpoint 或跨任务缓存。
 

@@ -15,6 +15,39 @@ from unittest.mock import MagicMock, patch
 import release_build
 
 
+class BuildReleaseScriptTests(unittest.TestCase):
+    def test_integration_budget_keeps_all_checks_and_stops_on_failure(self):
+        script = (Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        # Intercept commands, not the script: no source copy, installs, or services.
+        stubs = r'''
+mkdir() { :; }
+cp() { :; }
+cd() { :; }
+pnpm() { printf 'pnpm'; printf ' <%s>' "$@"; printf '\n'; }
+golangci-lint() { printf 'lint\n'; }
+make() {
+    printf 'make'; printf ' <%s>' "$@"; printf '\n'
+    for arg in "$@"; do
+        if [[ "$arg" == "$FAIL_TARGET" ]]; then return 37; fi
+    done
+}
+'''
+        for target in ('test-unit', 'test-integration'):
+            with self.subTest(target=target):
+                result = subprocess.run(['/bin/bash', '-c', stubs + script],
+                                        env={'PATH': os.defpath, 'FAIL_TARGET': target},
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(lines[:3], ['pnpm <--dir> <frontend> <install> <--frozen-lockfile>',
+                                            'make <test-frontend>', 'make <-C> <backend> <test-unit>'])
+                if target == 'test-unit':
+                    self.assertEqual(len(lines), 3)
+                else:
+                    self.assertEqual(lines[3:], ['lint', 'make <-C> <backend> <test-integration> <TEST_FLAGS=-timeout=30m>'])
+                self.assertNotIn('<build>', result.stdout)
+
+
 class ReleaseBuildTests(unittest.TestCase):
     PREFIX = 'sub2api-release-123-1'
     RECORD = dict(version='20250301-aaaaaaaa', source_sha='a' * 40,
