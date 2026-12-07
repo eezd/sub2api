@@ -1,4 +1,6 @@
 """Offline lifecycle and TLS isolation tests for scripts/release_build.py."""
+import ast
+from contextlib import redirect_stdout
 import io
 import json
 import os
@@ -32,6 +34,7 @@ class ReleaseBuildTests(unittest.TestCase):
         self.output.mkdir()
         self.events = []
         self.failure = None
+        self.candidate_log = b''
         self.archive_output = io.BytesIO(b'fixed source archive')
         self.archive = MagicMock()
         self.archive.stdout = self.archive_output
@@ -108,6 +111,8 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertEqual(kwargs['timeout'], 60)
             self.assertNotIn('FORGEJO_RELEASE_TOKEN', kwargs['env'])
             return subprocess.CompletedProcess(args, int(self.failure == 'runtime-start'), stdout=output)
+        if args[:3] == ['docker', 'start', '-a']:
+            kwargs['stdout'].write(self.candidate_log)
         return subprocess.CompletedProcess(args, int(self.failure == 'candidate-start' and args[:3] == ['docker', 'start', '-a']))
 
     def artifact(self, _container, name, output, *_args):
@@ -243,6 +248,22 @@ class ReleaseBuildTests(unittest.TestCase):
                 if stage in ('source-copy', 'candidate-start'):
                     self.assertTrue(self.archive_output.closed)
                 self.assertFalse(any(args[:3] == ('docker', 'context', 'create') for _, args in self.events))
+
+    def test_candidate_failure_reports_complete_output_without_workflow_commands(self):
+        self.failure = 'candidate-start'
+        self.candidate_log = (b'panic: test timed out\nFAIL first_test\n' + b'x' * 24000
+                              + b'\n::error::untrusted\n\x1b[2J\r\x00\xff\nlast diagnostic\n')
+        console = io.StringIO()
+        with redirect_stdout(console), self.assertRaisesRegex(RuntimeError, 'Isolated source checks or build failed'):
+            self.build()
+        chunks = console.getvalue().splitlines()
+        self.assertTrue(all(line.startswith('Candidate log chunk: ') for line in chunks))
+        decoded = [ast.literal_eval(line.removeprefix('Candidate log chunk: ')) for line in chunks]
+        self.assertEqual(b''.join(decoded), self.candidate_log)
+        self.assertTrue(all(0 < len(chunk) <= 8192 for chunk in decoded))
+        self.assertFalse((self.output / 'build.json').exists())
+        self.assert_cleanup_complete()
+        self.assertFalse(self.scratch.exists())
 
     def test_daemon_start_and_certificate_copy_failure_cleanup_anonymous_volumes(self):
         for stage in ('daemon-create', 'daemon-cert-copy'):

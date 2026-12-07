@@ -176,10 +176,11 @@ def build(output, record, run_id):
         with (scratch / 'candidate.log').open('wb') as log:
             status = subprocess.run(['docker', 'start', '-a', container], stdout=log, stderr=subprocess.STDOUT, env=child_env())
         if status.returncode or run('docker', 'inspect', '-f', '{{.State.ExitCode}}', container) != '0':
-            # repr keeps all control characters and newlines out of the Actions command stream.
+            # Preserve the first failure as well as its stack, without interpreting
+            # candidate control characters or newlines as Actions commands.
             with (scratch / 'candidate.log').open('rb') as log:
-                log.seek(max(0, log.seek(0, 2) - 8192))
-                print('Candidate log tail:', repr(log.read()), flush=True)
+                while chunk := log.read(8192):
+                    print('Candidate log chunk:', repr(chunk), flush=True)
             raise RuntimeError('Isolated source checks or build failed')
         for name in names(version):
             copy_artifact(container, name, output / name)
