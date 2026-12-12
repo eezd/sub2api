@@ -211,12 +211,13 @@ func TestOpsErrorReportDeliveryLazyOnceAndFailurePreservesAlert(t *testing.T) {
 					sends++
 					var payload resendSendEmailRequest
 					require.NoError(t, json.NewDecoder(request.Body).Decode(&payload))
-					require.Contains(t, payload.HTML, "GPT/OpenAI")
-					require.Contains(t, payload.Text, "GPT/OpenAI")
+					require.Contains(t, payload.HTML, "运维告警")
+					require.Contains(t, payload.Text, "运维告警")
+					require.NotContains(t, payload.Text, "80.00%")
 					if queryError != nil {
-						require.Contains(t, payload.Text, "unavailable")
+						require.Contains(t, payload.Text, "明细暂时不可用")
 					} else {
-						require.Contains(t, payload.Text, "Concurrency limit of 20")
+						require.Contains(t, payload.Text, "上游并发达到限制")
 					}
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"fixture"}`)), Header: make(http.Header)}, nil
 				}))
@@ -239,9 +240,30 @@ func TestOpsErrorReportDeliveryLazyOnceAndFailurePreservesAlert(t *testing.T) {
 				require.True(t, evaluator.maybeSendAlertEmail(t.Context(), nil, rule, event, window))
 				require.Equal(t, 2, sends)
 				require.Equal(t, 1, repo.queries)
-				require.Equal(t, 1, repo.platforms)
+				require.Zero(t, repo.platforms, "email must not query the biased known-outcome subset")
 				require.Equal(t, 1, repo.sent)
 			})
 		}
 	}
+}
+
+func TestOpsErrorReportDigestKeepsFullWindowDenominatorAndLimitsRows(t *testing.T) {
+	data, filter := syntheticOpsErrorReport()
+	extra := data.Details[0]
+	extra.Key = strings.Repeat("9", 32)
+	extra.Count = 6
+	extra.Reason = "Fourth group with more records than the unknown observation"
+	data.Details = append(data.Details, extra)
+	decorateOpsErrorInsights(data, &filter)
+	body := opsErrorReportDetailsHTML(data, "en")
+	require.Contains(t, body, "70.0%")
+	require.Contains(t, body, "6.0%")
+	require.NotContains(t, body, "No account selected")
+	require.Contains(t, body, "Unknown/recovered observations are neither successes nor failures")
+	require.Contains(t, body, html.EscapeString(data.ReportURL))
+	require.Equal(t, int64(3), data.Details[len(data.Details)-1].Count, "digest ranking must not reorder the structured report")
+	require.Len(t, data.Details, 4)
+	require.Contains(t, body, "Top 3 only")
+	data.Total = 0
+	require.NotContains(t, opsErrorReportDetailsHTML(data, "en"), "NaN")
 }

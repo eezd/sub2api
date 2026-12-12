@@ -17,6 +17,14 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_ARCHIVE = ROOT / '.github/workflow-archive/legacy-github-actions'
+# New v2.28.7+1 upstream workflows are inert, byte-for-byte historical archives,
+# not part of the older archived release trigger simulation below.
+UPSTREAM_ARCHIVE_SHA256 = {
+    'oauth-pool-evidence.yml': 'be371803565886859ba3425f5c809c28b52710f5664dc0abeb6b7811364a1f11',
+    'protocol-regressions.yml': '9dea64978d0f4408e99144160ae7d7ee5bb02a67ccedec1eaeff39dba10a75b3',
+    'upstream-balance-recovery-screenshots.yml': 'fb076120032470572740f6e66b8750ac7e867ec07ebd3467106d77e355423a19',
+    'video-task-evidence.yml': '7191baba498efb36a4eb16f63ff93585d2f31f1cf3344af3eaa1e4bd3bc372e0',
+}
 spec = importlib.util.spec_from_file_location('release_matrix', Path(__file__).with_name('release_matrix.py'))
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
@@ -34,6 +42,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
         def triggered(kind, ref):
             result = []
             for name, workflow in self.workflows.items():
+                if name in UPSTREAM_ARCHIVE_SHA256:
+                    continue
                 events = workflow['on']
                 if 'push' not in events:
                     continue
@@ -48,6 +58,14 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(triggered('branches', 'production'), [])
         self.assertEqual(triggered('tags', 'v2.16.0-custom.1'), ['release.yml'])
         self.assertEqual(triggered('tags', 'v2.16.0'), [])
+
+    def test_upstream_workflows_remain_inert_exact_archives(self):
+        active = ROOT / '.github/workflows'
+        self.assertEqual(list(active.rglob('*.yml')) + list(active.rglob('*.yaml')), [])
+        for name, expected in UPSTREAM_ARCHIVE_SHA256.items():
+            with self.subTest(workflow=name):
+                self.assertEqual(hashlib.sha256((WORKFLOW_ARCHIVE / name).read_bytes()).hexdigest(), expected)
+                self.assertFalse((active / name).exists())
 
     def test_release_builds_require_all_checks_on_selected_commit(self):
         workflow = self.workflows['release.yml']

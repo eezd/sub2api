@@ -337,29 +337,7 @@ func ProvideAccountTestService(
 	service.SetOpenAIGatewayService(openAIGatewayService)
 	service.SetSettingService(settingService)
 	service.SetPluginManager(pluginManager)
-	if p, ok := httpUpstream.(AstraGatewayRuntimeProvider); ok {
-		p.SetAstraGatewayPreparer(service.prepareAstraGatewaySource)
-	}
-	settingService.SetAstraRoutingOnSaved(service.StartAstraAutomaticSetup)
-	if recorder, ok := httpUpstream.(AstraGatewayHistoryRecorder); ok {
-		if history, ok := settingService.settingRepo.(AstraGatewayHistoryRepository); ok {
-			recorder.SetAstraGatewayHistoryRecorder(func(row AstraGatewayHistoryRecord, passed bool) {
-				if row.Gateway == "" {
-					return
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				defer cancel()
-				if err := history.RecordAstraGateway(ctx, row, passed); err != nil {
-					logger.L().Warn("astra gateway history persistence failed")
-				}
-			})
-		}
-	}
-	stopScheduling := service.startAstraAccountScheduling()
-	openAIGatewayService.stopAstraSetup = func() {
-		stopScheduling()
-		service.StopAstraAutomaticSetup()
-	}
+	openAIGatewayService.stopAstraSetup = service.startAstraAccountScheduling()
 	return service
 }
 
@@ -1051,9 +1029,11 @@ func ProvideAPIKeyServiceWithGroupProtection(
 	cache APIKeyCache, cfg *config.Config, billingCacheService *BillingCacheService,
 	concurrencyService *ConcurrencyService, authority RegionalAuthAuthority,
 	autoCredit AutoCreditRepository, protection *GroupAntiDistillationService, settings SettingRepository,
+	teams *TeamService, sites *SubsiteService,
 ) (*APIKeyService, error) {
 	svc, err := ProvideAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg, billingCacheService, concurrencyService, authority, autoCredit)
 	if err == nil {
+		svc.SetCollaboration(teams, sites)
 		svc.groupAntiDistillation = protection
 		svc.SetGroupPolicy(NewSettingService(settings, nil))
 	}
@@ -1062,6 +1042,8 @@ func ProvideAPIKeyServiceWithGroupProtection(
 
 // ProviderSet is the Wire provider set for all services
 var ProviderSet = wire.NewSet(
+	ProvideTeamService,
+	NewSubsiteService,
 	ProvideQQBotService,
 	ProvideAutoCreditEmailWorker,
 	ProvideAccountPerformanceService,
@@ -1116,7 +1098,7 @@ var ProviderSet = wire.NewSet(
 	NewAntigravityOAuthService,
 	ProvideOAuthRefreshAPI,
 	ProvideGeminiTokenProvider,
-	NewGeminiMessagesCompatService,
+	ProvideGeminiMessagesCompatService,
 	ProvideAntigravityTokenProvider,
 	ProvideGrokTokenProvider,
 	ProvideOpenAITokenProvider,
@@ -1423,5 +1405,13 @@ func ProvideAccountPerformanceService(repo AccountPerformanceRepository, cfg *co
 	if cfg.RunsBackgroundJobs() {
 		s.Start()
 	}
+	return s
+}
+
+func ProvideGeminiMessagesCompatService(accountRepo AccountRepository, groupRepo GroupRepository, cache GatewayCache,
+	snapshot *SchedulerSnapshotService, tokens *GeminiTokenProvider, limits *RateLimitService,
+	upstream HTTPUpstream, antigravity *AntigravityGatewayService, cfg *config.Config, openAI *OpenAIGatewayService) *GeminiMessagesCompatService {
+	s := NewGeminiMessagesCompatService(accountRepo, groupRepo, cache, snapshot, tokens, limits, upstream, antigravity, cfg)
+	s.upstreamBridge = openAI
 	return s
 }

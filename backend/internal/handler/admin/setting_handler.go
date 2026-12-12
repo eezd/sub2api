@@ -194,6 +194,10 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		LinuxDoConnectClientID:                                 settings.LinuxDoConnectClientID,
 		LinuxDoConnectClientSecretConfigured:                   settings.LinuxDoConnectClientSecretConfigured,
 		LinuxDoConnectRedirectURL:                              settings.LinuxDoConnectRedirectURL,
+		QQConnectEnabled:                                       settings.QQConnectEnabled,
+		QQConnectAppID:                                         settings.QQConnectAppID,
+		QQConnectAppKeyConfigured:                              settings.QQConnectAppKeyConfigured,
+		QQConnectRedirectURL:                                   settings.QQConnectRedirectURL,
 		DingTalkConnectEnabled:                                 settings.DingTalkConnectEnabled,
 		DingTalkConnectClientID:                                settings.DingTalkConnectClientID,
 		DingTalkConnectClientSecretConfigured:                  settings.DingTalkConnectClientSecretConfigured,
@@ -421,11 +425,12 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OpenAI409OmitEncryptedHistoryEnabled: settings.OpenAI409OmitEncryptedHistoryEnabled,
 		OpenAI400OmitEncryptedHistoryEnabled: settings.OpenAI400OmitEncryptedHistoryEnabled,
 
-		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
-		PelicanShowcaseEnabled:   settings.PelicanShowcaseEnabled,
-		PelicanShowcase:          settings.PelicanShowcase,
-		SubscriptionEnabled:      settings.SubscriptionEnabled,
-		APIKeyMultiGroupEnabled:  settings.APIKeyMultiGroupEnabled,
+		AvailableChannelsEnabled:         settings.AvailableChannelsEnabled,
+		PelicanShowcaseEnabled:           settings.PelicanShowcaseEnabled,
+		PelicanShowcase:                  settings.PelicanShowcase,
+		SubscriptionEnabled:              settings.SubscriptionEnabled,
+		APIKeyMultiGroupEnabled:          settings.APIKeyMultiGroupEnabled,
+		APIKeyGroupQualityRoutingEnabled: settings.APIKeyGroupQualityRoutingEnabled,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,
@@ -437,7 +442,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		SupportTicketEnabled: settings.SupportTicketEnabled,
 		SupportTicket:        settings.SupportTicket,
 
-		AffiliateEnabled: settings.AffiliateEnabled,
+		AffiliateEnabled:     settings.AffiliateEnabled,
+		AgentResellerEnabled: settings.AgentResellerEnabled,
 
 		AccountSchedulingThresholds:           settings.AccountSchedulingThresholds,
 		ErrorRequestsBalanceMode:              settings.ErrorRequestsBalanceMode,

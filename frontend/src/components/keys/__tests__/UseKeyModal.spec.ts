@@ -885,7 +885,7 @@ describe('UseKeyModal', () => {
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://example.com/v1/models?client_version=0.158.0',
+      'https://example.com/v1/models?format=codex',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer sk-composite-test' })
       })
@@ -1224,5 +1224,22 @@ describe('UseKeyModal', () => {
     expect(routedConfig).not.toContain('disable_response_storage')
     expect(routedConfig).not.toContain('windows_wsl_setup_acknowledged')
     expect(routedConfig).not.toMatch(/^network_access = "enabled"$/m)
+  })
+})
+
+describe('connection hub requested client', () => {
+  it('opens a supported Gemini tab and refuses an unsupported requested tab', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: { show: true, apiKey: 'fixture-only-key', baseUrl: 'https://gateway.example.invalid', platform: 'antigravity', initialClient: 'gemini' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await nextTick()
+    expect(wrapper.findAll('pre').map(node => node.text()).join('\n')).toContain('GEMINI_API_KEY')
+    await wrapper.setProps({ platform: 'openai', initialClient: 'gemini' })
+    await nextTick()
+    const config = wrapper.findAll('pre').map(node => node.text()).join('\n')
+    expect(config).not.toContain('GEMINI_API_KEY')
+    expect(config).toContain('wire_api = "responses"')
+    wrapper.unmount()
   })
 })
