@@ -834,6 +834,33 @@ class PublisherTests(unittest.TestCase):
 
 
 class WorkflowContractTests(unittest.TestCase):
+    def test_native_smoke_discovers_bootstrap_config_in_isolated_data_dir(self):
+        source = (ROOT / 'scripts/build-release.sh').read_text()
+        # Execute the real bootstrap environment block, without build or service calls.
+        environment_block = source[source.index('export DATA_DIR='):source.index('\n(\n    cd -- "$DATA_DIR"')]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            probe = root / 'probe.py'
+            probe.write_text('''import os
+from pathlib import Path
+assert 'CONFIG_FILE' not in os.environ
+assert os.environ['AUTO_SETUP'] == 'true'
+data = Path(os.environ['DATA_DIR'])
+assert data.is_dir() and data.parent == Path(os.environ['TMPDIR'])
+assert not (data / 'config.yaml').exists()
+assert os.environ['SERVER_HOST'] == '127.0.0.1'
+assert os.environ['SERVER_PORT'] == '18080'
+assert os.environ['DATABASE_DBNAME'] == 'sub2api_smoke'
+assert os.environ['REDIS_DB'] == '1'
+''')
+            result = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c',
+                                     environment_block + '\nexec "$PYTHON" "$PROBE"'],
+                                    capture_output=True, text=True,
+                                    env={'PATH': '/usr/bin:/bin', 'TMPDIR': directory,
+                                         'CONFIG_FILE': '/inherited/nonexistent/config.yaml',
+                                         'PYTHON': sys.executable, 'PROBE': str(probe)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_sync_tool_setup_reads_lfs_flag_from_standalone_script_in_fresh_python(self):
         import yaml
         workflow = yaml.load((ROOT / '.forgejo/workflows/sync-github.yml').read_text(), Loader=yaml.BaseLoader)

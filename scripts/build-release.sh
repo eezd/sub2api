@@ -22,7 +22,9 @@ bash /work/package.sh /work/output
 
 /work/output/sub2api-linux-amd64 -version 2>&1 | grep -F "$VERSION" | grep -F "$SOURCE_SHA"
 export DATA_DIR=$(mktemp -d)
-export CONFIG_FILE=$DATA_DIR/config.yaml AUTO_SETUP=true SERVER_HOST=127.0.0.1 SERVER_PORT=18080
+# Explicit CONFIG_FILE must already exist; let AUTO_SETUP create it in DATA_DIR.
+unset CONFIG_FILE
+export AUTO_SETUP=true SERVER_HOST=127.0.0.1 SERVER_PORT=18080
 export DATABASE_HOST=postgres DATABASE_PORT=5432 DATABASE_USER=sub2api DATABASE_DBNAME=sub2api_smoke DATABASE_PASSWORD=fixture DATABASE_SSLMODE=disable
 export REDIS_HOST=redis REDIS_PORT=6379 REDIS_DB=1 ADMIN_EMAIL=release@example.test ADMIN_PASSWORD=release-test-password
 (
