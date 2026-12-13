@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run in the isolated build container, never in the publisher environment.
 set -euo pipefail
-export GOPATH=/tmp/gopath GOCACHE=/tmp/go-cache HOME=/tmp/builder
+export GOPATH=/tmp/gopath GOCACHE=/tmp/go-cache HOME=/tmp/builder CI=true
 mkdir -p "$HOME/source" /work/output
 cp -R /work/source/. "$HOME/source/"
 cd -- "$HOME/source"

@@ -17,19 +17,21 @@ import urllib.parse
 import urllib.request
 import uuid
 
-FORGEJO_API = 'https://git.134333.xyz/api/v1'
-FORGEJO_OWNER = 'eezd'
-FORGEJO_REPO = 'sub2api'
-FORGEJO_GIT = 'https://git.134333.xyz/eezd/sub2api.git'
-FORGEJO_IMAGE = 'git.134333.xyz/eezd/sub2api'  # 仓库路径，无 docker://、版本或摘要
+GITEA_API = 'https://git.134333.xyz/api/v1'
+GITEA_OWNER = 'eezd'
+GITEA_REPO = 'sub2api'
+GITEA_GIT = 'https://git.134333.xyz/eezd/sub2api.git'
+GITEA_IMAGE = 'git.134333.xyz/eezd/sub2api'  # 仓库路径，无 docker://、版本或摘要
 GITHUB_OWNER = 'eezd'
 GITHUB_REPO = 'sub2api'
 GITHUB_GIT = 'https://github.com/eezd/sub2api.git'
 GITHUB_PRIVATE = 'false'  # true / false
 BRANCHES_JSON = r'''["main"]'''
 BRANCHES = None  # 在 main 中解析已确认的分支范围
+# New Gitea repositories do not inherit the frozen Forgejo archive proof.
+HISTORY_MODE = 'gitea'  # gitea / forgejo-imports; historical imports require explicit configuration
 USE_LFS = 'false'  # true / false，接入时检查整个纳入同步的历史
-FORGEJO_DOWNLOAD_HOSTS = ()  # 如有对象存储，填入已核实的 HTTPS authority；不发送令牌
+GITEA_DOWNLOAD_HOSTS = ()  # 如有对象存储，填入已核实的 HTTPS authority；不发送令牌
 GITHUB_DOWNLOAD_HOSTS = ('release-assets.githubusercontent.com', 'objects.githubusercontent.com')
 
 VERSION = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+-custom\.[0-9]+')
@@ -49,12 +51,12 @@ def github_release_body(body, tag):
     if len(body) <= GITHUB_RELEASE_BODY_LIMIT:
         return body
     # GitHub rejects release bodies above 125,000 characters. Keep a margin and
-    # cut only at a Markdown paragraph/line boundary; the Forgejo copy stays intact.
+    # cut only at a Markdown paragraph/line boundary; the Gitea copy stays intact.
     body = body.replace('\r\n', '\n')
-    forgejo_web = FORGEJO_API.removesuffix('/api/v1')
-    url = f'{forgejo_web}/{FORGEJO_OWNER}/{FORGEJO_REPO}/releases/tag/{urllib.parse.quote(tag, safe="")}'
+    gitea_web = GITEA_API.removesuffix('/api/v1')
+    url = f'{gitea_web}/{GITEA_OWNER}/{GITEA_REPO}/releases/tag/{urllib.parse.quote(tag, safe="")}'
     suffix = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
-              f'The complete original notes are available on [Forgejo]({url}).\n')
+              f'The complete original notes are available on [Gitea]({url}).\n')
     prefix_limit = GITHUB_RELEASE_BODY_SAFE_LIMIT - len(suffix)
     # Cut at a line boundary (prefer a paragraph boundary when nearby).
     line_boundary = body.rfind('\n', 0, prefix_limit)
@@ -69,7 +71,7 @@ def github_release_body(body, tag):
 
 
 # Keep sync self-contained like RawMark; release controllers still use delivery_ci/gitea_http.
-# These run-scoped helpers retain Sub2API's explicit credentials and Forgejo edge transport.
+# These run-scoped helpers retain Sub2API's explicit credentials and Gitea edge transport.
 def identity():
     values = [os.environ.get(key, '') for key in ('CI_RUN_ID', 'CI_RUN_ATTEMPT')]
     if not all(re.fullmatch(r'[1-9][0-9]*', value) for value in values):
@@ -200,12 +202,12 @@ def delivery_history():
 def check_alias(raw, selected, records, ancestor, *, endpoint=None):
     if raw is None or raw == selected['image']['digest']:
         return
-    known = [row for row in records if row.get('schema') == 5 and
+    known = [row for row in records if row.get('schema') in (5, 6) and
              row['source_branch'] == 'main' and row['image']['digest'] == raw]
     if known and all(ancestor(row['source_sha'], selected['source_sha']) for row in known):
         return
     # Preserve the approved finite legacy-alias transition, not arbitrary adoption.
-    if endpoint is not None and selected.get('schema') == 5 and selected['source_branch'] == 'main':
+    if HISTORY_MODE == 'forgejo-imports' and endpoint is not None and selected.get('schema') == 5 and selected['source_branch'] == 'main':
         transition = delivery_history()['latest_transition']
         cutoff = transition['after_commit']
         first_main = [row for row in records if row.get('schema') == 5 and
@@ -221,7 +223,7 @@ def check_alias(raw, selected, records, ancestor, *, endpoint=None):
 def validate_provenance(value):
     inputs = value['release_inputs']
     sha = re.compile(r'[0-9a-f]{40}')
-    if not (value.get('schema') == 5 and isinstance(inputs, dict) and
+    if not (value.get('schema') in (5, 6) and isinstance(inputs, dict) and
             set(inputs) == {'source_branch', 'source_sha'} and
             all(isinstance(v, str) and v == v.strip() for v in inputs.values()) and
             inputs['source_branch'] == value['source_branch'] and inputs['source_branch'] and
@@ -231,17 +233,17 @@ def validate_provenance(value):
             str(uuid.UUID(value['release_request_id'])) == value['release_request_id'] and
             (inputs['source_sha'] == value['source_sha'] if inputs['source_sha'] else
              value['source_sha'] == value['source_branch_head'])):
-        raise ValueError('Invalid schema5 build provenance')
+        raise ValueError('Invalid schema5/6 build provenance')
 
 
 @contextmanager
-def forgejo_request(url, authorization, *, method='GET', data=None, headers=None, timeout=30, limit=None):
+def gitea_request(url, authorization, *, method='GET', data=None, headers=None, timeout=30, limit=None):
     target = urllib.parse.urlsplit(url)
     if (target.scheme != 'https' or not target.hostname or target.username is not None or
             target.password is not None):
-        raise ValueError('Forgejo request requires an HTTPS URL without credentials')
+        raise ValueError('Gitea request requires an HTTPS URL without credentials')
     if authorization is not None and not re.fullmatch(r'token [A-Za-z0-9_.-]+', authorization):
-        raise ValueError('Invalid Forgejo token format')
+        raise ValueError('Invalid Gitea token format')
     with tempfile.TemporaryDirectory(prefix='sub2api-http-') as scratch, tempfile.TemporaryFile() as body:
         directory = Path(scratch)
         header_path = directory / 'headers'
@@ -257,7 +259,7 @@ def forgejo_request(url, authorization, *, method='GET', data=None, headers=None
             payload.write_bytes(data)
             command += ['--data-binary', '@' + str(payload)]
         env = {key: value for key, value in os.environ.items()
-               if key not in ('GITEA_TOKEN', 'GITEA_RELEASE_TOKEN', 'FORGEJO_TOKEN', 'FORGEJO_RELEASE_TOKEN', 'GITHUB_TOKEN')}
+               if key not in TOKENS}
         config = f'header = {json.dumps("Authorization: " + authorization)}\n' if authorization else ''
         result = subprocess.run([*command, '--url', url], input=config.encode(), stdout=body,
                                 stderr=subprocess.PIPE, env=env)
@@ -310,18 +312,18 @@ class API:
 
     @contextmanager
     def open(self, url, phase, *, method='GET', data=None, headers=None, download=False):
-        headers = {'Authorization': self.auth, 'User-Agent': 'forgejo-init-manual-sync',
+        headers = {'Authorization': self.auth, 'User-Agent': 'gitea-init-manual-sync',
                    'Accept': 'application/json', **(headers or {})}
         require(authority(url) == self.host or (method == 'POST' and
                 self.host == 'api.github.com' and authority(url) == 'uploads.github.com'),
                 phase + '：拒绝向非预期站点发送凭据')
         for _ in range(4):
-            if self.host == authority(FORGEJO_API):
+            if self.host == authority(GITEA_API):
                 auth = headers.get('Authorization')
                 request_headers = {key: value for key, value in headers.items() if key != 'Authorization'}
                 with ExitStack() as response_context:
                     try:
-                        code, fields, body = response_context.enter_context(forgejo_request(
+                        code, fields, body = response_context.enter_context(gitea_request(
                             url, auth, method=method, data=data, headers=request_headers, timeout=180, limit=90_000_000))
                     except OSError:
                         raise RuntimeError(f'{phase}失败：网络或超时错误；未自动重试') from None
@@ -391,9 +393,9 @@ class API:
                     return items
             page += 1
 
-    def forgejo_asset(self, asset, path):
+    def gitea_asset(self, asset, path):
         url = urllib.parse.urljoin(self.root + '/', asset['browser_download_url'])
-        return self.download(url, path, '下载 Forgejo 附件')
+        return self.download(url, path, '下载 Gitea 附件')
 
     def github_asset(self, asset, path):
         return self.download(f'{self.root}/releases/assets/{asset["id"]}', path, '下载 GitHub 附件')
@@ -445,15 +447,15 @@ class Snapshot:
     def __init__(self, directory, project=None):
         self.directory = directory
         self.git('init', '--bare', str(directory), phase='创建临时仓库')
-        self.git('remote', 'add', 'source', FORGEJO_GIT)
+        self.git('remote', 'add', 'source', GITEA_GIT)
         self.git('remote', 'add', 'destination', GITHUB_GIT)
         self.git('fetch', '--no-tags', 'source', 'refs/heads/*:refs/heads/*', 'refs/tags/*:refs/tags/*',
-                 phase='读取 Forgejo 引用')
+                 phase='读取 Gitea 引用')
         self.refs = self.parse(self.git('for-each-ref', '--format=%(objectname)%09%(refname)',
                                        'refs/heads', 'refs/tags').stdout)
         self.heads = {r: sha for r, sha in self.refs.items() if r.startswith('refs/heads/') and
                       (BRANCHES == ['*'] or r.removeprefix('refs/heads/') in BRANCHES)}
-        require('refs/heads/main' in self.heads, '同步范围或 Forgejo 快照缺少 main')
+        require('refs/heads/main' in self.heads, '同步范围或 Gitea 快照缺少 main')
 
     def git(self, *args, phase='读取 Git 快照', allowed=(0,)):
         # 不执行宿主全局钩子；所有 GitHub 写入均在显式同步阶段执行。
@@ -504,7 +506,7 @@ class Snapshot:
 
     def lfs(self, refs):
         require(shutil.which('git-lfs'), '缺少命令：git-lfs')
-        self.git('lfs', 'fetch', '--all', 'source', *refs, phase='下载 Forgejo LFS 对象')
+        self.git('lfs', 'fetch', '--all', 'source', *refs, phase='下载 Gitea LFS 对象')
         self.git('lfs', 'push', '--all', 'destination', *refs, phase='补齐 GitHub LFS 对象')
 
 
@@ -527,7 +529,7 @@ def verify_image(ref, image, authfile, *, allow_missing=False):
     digest = 'sha256:' + hashlib.sha256(raw).hexdigest()
     require(digest == image['digest'], 'OCI 顶层摘要冲突')
     manifests = json.loads(raw)['manifests']
-    require(len(manifests) == 2, 'OCI requires exactly two platforms')
+    require(len(manifests) == len(image['platforms']), 'OCI platform count differs from build schema')
     for platform, expected in image['platforms'].items():
         system, arch = platform.split('/')
         matches = [m['digest'] for m in manifests if m.get('platform', {}).get('os') == system
@@ -539,8 +541,10 @@ def verify_image(ref, image, authfile, *, allow_missing=False):
     return True
 
 
-def package_names(tag):
-    return {f'{FORGEJO_REPO}_{tag}_{system}_{arch}.{extension}'
+def package_names(tag, schema=None):
+    if schema == 6:
+        return {f'{GITEA_REPO}_{tag}_linux_amd64.tar.gz'}
+    return {f'{GITEA_REPO}_{tag}_{system}_{arch}.{extension}'
             for system, extension in (('linux', 'tar.gz'), ('darwin', 'tar.gz'), ('windows', 'zip'))
             for arch in ('amd64', 'arm64')}
 
@@ -556,10 +560,11 @@ def auth_file():
 
 
 def verify_arch_tags(ref, image, authfile):
-    for arch in ('amd64', 'arm64'):
+    for platform in sorted(image['platforms']):
+        arch = platform.removeprefix('linux/')
         raw = read_manifest(ref + '-' + arch, authfile)
         require('sha256:' + hashlib.sha256(raw).hexdigest() == image['platforms']['linux/' + arch],
-                'Forgejo architecture tag conflict: ' + arch)
+                'Gitea architecture tag conflict: ' + arch)
 
 
 def public_image(ref, image, authfile, *, arch_tags=False):
@@ -579,9 +584,14 @@ def public_image(ref, image, authfile, *, arch_tags=False):
 
 def verify_archives(source, target, snapshot, dest_refs, releases, target_releases):
     history = delivery_history()
-    require(history['repositories'] == {'forgejo': FORGEJO_GIT, 'github': GITHUB_GIT},
+    require(history['repositories'] == {'forgejo': GITEA_GIT, 'github': GITHUB_GIT},
             'Historical archive repository mismatch')
     archives = index(history['archives'], 'tag', 'Historical archive')
+    require(HISTORY_MODE in ('gitea', 'forgejo-imports'), 'Unknown historical import mode')
+    if HISTORY_MODE == 'gitea':
+        require(not (archives.keys() & releases.keys()),
+                'Frozen Forgejo Release found in new Gitea mode; explicitly verify forgejo-imports before syncing')
+        return {}  # Old Git tags alone are not historical Release proofs.
     assets_checked = 0
     bytes_checked = 0
     for tag, archive in archives.items():
@@ -608,7 +618,7 @@ def verify_archives(source, target, snapshot, dest_refs, releases, target_releas
                         f'Historical archive {service} attachment identity conflict: {tag}/{name}')
                 if service == 'forgejo':
                     require(asset['uuid'] == frozen['forgejo_uuid'] and
-                            api.forgejo_asset(asset, None) == frozen['sha256'],
+                            api.gitea_asset(asset, None) == frozen['sha256'],
                             f'Historical archive Forgejo attachment digest conflict: {tag}/{name}')
                 else:
                     require(asset.get('state') == 'uploaded' and asset.get('digest') == 'sha256:' + frozen['sha256'],
@@ -621,12 +631,12 @@ def verify_archives(source, target, snapshot, dest_refs, releases, target_releas
 
 def completed_metadata(tag, assets, path, source, snapshot):
     require({BUILD, COMPLETE} <= assets.keys(), '正式版本缺少发布元数据或验收证明')
-    build_hash = source.forgejo_asset(assets[BUILD], path / BUILD)
-    source.forgejo_asset(assets[COMPLETE], path / COMPLETE)
+    build_hash = source.gitea_asset(assets[BUILD], path / BUILD)
+    source.gitea_asset(assets[COMPLETE], path / COMPLETE)
     build = json.loads((path / BUILD).read_bytes())
     completion = json.loads((path / COMPLETE).read_bytes())
-    require(build.get('schema') in (None, 4, 5), 'Unknown completed build schema')
-    if build.get('schema') == 5:
+    require(build.get('schema') in (None, 4, 5, 6), 'Unknown completed build schema')
+    if build.get('schema') in (5, 6):
         validate_provenance(build)
     sha = build['source_sha']
     require(SHA.fullmatch(sha) and VERSION.fullmatch(tag) and
@@ -643,7 +653,7 @@ def skipped_completion_records(skipped, directory, source, snapshot):
     records = []
     with tempfile.TemporaryDirectory(prefix='latest-proof-', dir=directory) as temporary:
         for tag, release in skipped:
-            assets = index(release['assets'], 'name', 'Forgejo 附件')
+            assets = index(release['assets'], 'name', 'Gitea 附件')
             if COMPLETE in assets:
                 build, _ = completed_metadata(tag, assets, Path(temporary), source, snapshot)
                 if build['source_branch'] == 'main':
@@ -660,18 +670,18 @@ class Version:
         self.target_path = None
         self.title = release['name']
         self.body = release['body']
-        require(isinstance(self.title, str) and isinstance(self.body, str), 'Forgejo Release 标题或正文无效')
+        require(isinstance(self.title, str) and isinstance(self.body, str), 'Gitea Release 标题或正文无效')
         self.target_body = github_release_body(self.body, tag)
-        assets = index(release['assets'], 'name', 'Forgejo 附件')
+        assets = index(release['assets'], 'name', 'Gitea 附件')
         require({BUILD, COMPLETE, SUMS} <= assets.keys(), '正式版本缺少发布元数据或验收证明')
         build, build_hash = completed_metadata(tag, assets, self.path, source, snapshot)
         self.metadata = build
         self.sha = build['source_sha']
         hashes = index(build['packages'], 'name', 'build.json 包清单')
-        require(hashes.keys() == package_names(tag) and assets.keys() == hashes.keys() | {BUILD, SUMS, COMPLETE}, '六平台附件清单不匹配')
+        require(hashes.keys() == package_names(tag, build.get('schema')) and assets.keys() == hashes.keys() | {BUILD, SUMS, COMPLETE}, '附件清单与 build schema 不匹配')
         self.hashes = {name: package['sha256'] for name, package in hashes.items()}
         require(all(HASH.fullmatch(value) for value in self.hashes.values()), '附件 SHA256 格式无效')
-        self.hashes[SUMS] = source.forgejo_asset(assets[SUMS], self.path / SUMS)
+        self.hashes[SUMS] = source.gitea_asset(assets[SUMS], self.path / SUMS)
         sums = {}
         for line in (self.path / SUMS).read_text().splitlines():
             match = re.fullmatch(r'([0-9a-f]{64}) [ *](.+)', line)
@@ -680,15 +690,15 @@ class Version:
         require(sums == {name: self.hashes[name] for name in hashes}, 'SHA256SUMS 与 build.json 不一致')
         self.hashes[BUILD] = build_hash
         self.image = build['image']
-        require(self.image['ref'] == FORGEJO_IMAGE + ':' + tag and
-                self.image['platforms'].keys() == set(PLATFORMS) and all(
+        require(self.image['ref'] == GITEA_IMAGE + ':' + tag and
+                self.image['platforms'].keys() == ({'linux/amd64'} if build.get('schema') == 6 else set(PLATFORMS)) and all(
                     digest.startswith('sha256:') and HASH.fullmatch(digest[7:])
                     for digest in [self.image['digest'], *self.image['platforms'].values()]),
                 'OCI 仓库、架构或摘要不符合固定发布契约')
         self.authfile = auth_file()
-        self.source_image = FORGEJO_IMAGE + '@' + self.image['digest']
+        self.source_image = GITEA_IMAGE + '@' + self.image['digest']
         self.target_image = f'ghcr.io/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}:{tag}'
-        public_image(self.image['ref'], self.image, self.authfile, arch_tags=build.get('schema') == 5)
+        public_image(self.image['ref'], self.image, self.authfile, arch_tags=build.get('schema') in (5, 6))
         self.image_exists = verify_image(self.target_image, self.image, self.authfile, allow_missing=True)
         self.missing = set(self.hashes)
         if self.target is not None:
@@ -703,7 +713,7 @@ class Version:
                 self.missing.remove(name)
         for name in sorted(hashes):
             file = self.path / name if name in self.missing else None
-            require(source.forgejo_asset(assets[name], file) == self.hashes[name], 'Forgejo 附件 SHA256 不匹配：' + name)
+            require(source.gitea_asset(assets[name], file) == self.hashes[name], 'Gitea 附件 SHA256 不匹配：' + name)
 
     def check_release(self, release):
         # GitHub may store Markdown with CRLF; preserve every other content difference.
@@ -743,14 +753,14 @@ class Version:
 def latest_preflight(versions, snapshot, completion_records=None):
     records = [version.metadata for version in versions]
     chosen = newest_main(records, snapshot.heads['refs/heads/main'], snapshot.ancestor)
-    if chosen is None or chosen.get('schema') != 5:
+    if chosen is None or chosen.get('schema') not in (5, 6):
         return
     if completion_records is not None:
         records += completion_records()
-        # Old schemas count for forks; only schema5 counts for the bootstrap window.
+        # All schemas count for forks; only schema5 participates in the legacy bootstrap window.
         newest_main(records, chosen['source_sha'], snapshot.ancestor)
     auth = auth_file()
-    destinations = (FORGEJO_IMAGE + ':latest', f'ghcr.io/{GITHUB_OWNER}/{GITHUB_REPO}:latest')
+    destinations = (GITEA_IMAGE + ':latest', f'ghcr.io/{GITHUB_OWNER}/{GITHUB_REPO}:latest')
     # Inspect *both* aliases before the first write: never partially adopt an unknown alias.
     current = [read_manifest(ref, auth, allow_missing=True) for ref in destinations]
     for ref, raw in zip(destinations, current):
@@ -768,9 +778,9 @@ def sync_latest(versions, snapshot, completion_records=None):
     public_image(chosen['image']['ref'], chosen['image'], auth)
     for ref, raw in destinations:
         if raw is None or 'sha256:' + hashlib.sha256(raw).hexdigest() != chosen['image']['digest']:
-            run(['skopeo', 'copy', '--multi-arch=index-only' if ref.startswith(FORGEJO_IMAGE) else '--all',
+            run(['skopeo', 'copy', '--multi-arch=index-only' if ref.startswith(GITEA_IMAGE) else '--all',
                  '--preserve-digests', '--authfile', auth,
-                 'docker://' + FORGEJO_IMAGE + '@' + chosen['image']['digest'], 'docker://' + ref], '补齐 main latest')
+                 'docker://' + GITEA_IMAGE + '@' + chosen['image']['digest'], 'docker://' + ref], '补齐 main latest')
         public_image(ref, chosen['image'], auth)
 
 
@@ -781,12 +791,12 @@ def sync(directory, source, target, project=None):
             settings.get('permissions', {}).get('push') is True, 'GitHub 目标、可见性或写权限与接入配置不符')
     require(target.json('/actions/permissions', '核对 GitHub Actions').get('enabled') is False,
             'GitHub Actions 尚未关闭，拒绝任何 GitHub 写入')
-    # Forgejo 只向有 Release 写权限的令牌显示草稿；同时要求保留版本形状的裸 TAG 不外推。
-    require(source.json('', '读取 Forgejo 仓库').get('permissions', {}).get('push') is True,
-            '请使用可查看 Forgejo 草稿的仓库写权限令牌')
+    # Gitea 只向有 Release 写权限的令牌显示草稿；同时要求保留版本形状的裸 TAG 不外推。
+    require(source.json('', '读取 Gitea 仓库').get('permissions', {}).get('push') is True,
+            '请使用可查看 Gitea 草稿的仓库写权限令牌')
     snapshot = Snapshot(directory / 'git', project)
     dest_refs = snapshot.target()
-    releases = index(source.pages('/releases', '读取 Forgejo Release', size_key='limit'), 'tag_name', 'Forgejo Release')
+    releases = index(source.pages('/releases', '读取 Gitea Release', size_key='limit'), 'tag_name', 'Gitea Release')
     target_releases = index(target.pages('/releases', '读取 GitHub Release', size_key='per_page'),
                             'tag_name', 'GitHub Release')
     archives = verify_archives(source, target, snapshot, dest_refs, releases, target_releases)
@@ -806,13 +816,13 @@ def sync(directory, source, target, project=None):
             skipped.append((tag, release))
             print(f'跳过未获准公开的 Release：{tag!r}', flush=True)
             continue
-        asset_names = index(release['assets'], 'name', 'Forgejo 附件')
+        asset_names = index(release['assets'], 'name', 'Gitea 附件')
         if not VERSION.fullmatch(tag) or COMPLETE not in asset_names:
             gaps.append(tag)
             print(f'未同步历史或未验收正式版本（缺少适用完成证据）：{tag!r}', flush=True)
             continue
-        print(f'{tag}：预检 Forgejo 原件与 GitHub 目标', flush=True)
-        require(ref in snapshot.refs, 'Forgejo 正式版本缺少对应 TAG；请在发布结束后重跑')
+        print(f'{tag}：预检 Gitea 原件与 GitHub 目标', flush=True)
+        require(ref in snapshot.refs, 'Gitea 正式版本缺少对应 TAG；请在发布结束后重跑')
         require(tag not in target_releases or dest_refs.get(ref) == snapshot.refs[ref],
                 'GitHub 已有同名 Release，但 TAG 缺失或冲突：' + tag)
         versions.append(Version(tag, release, directory, source, target, snapshot, target_releases.get(tag)))
@@ -847,7 +857,7 @@ def sync(directory, source, target, project=None):
 
 def main(project):
     global BRANCHES
-    values = (FORGEJO_API, FORGEJO_OWNER, FORGEJO_REPO, FORGEJO_GIT, FORGEJO_IMAGE, GITHUB_OWNER, GITHUB_REPO, GITHUB_GIT,
+    values = (GITEA_API, GITEA_OWNER, GITEA_REPO, GITEA_GIT, GITEA_IMAGE, GITHUB_OWNER, GITHUB_REPO, GITHUB_GIT,
               BRANCHES_JSON)
     require(not any('@@' in value for value in values) and GITHUB_PRIVATE in ('true', 'false') and
             USE_LFS in ('true', 'false'), '同步模板尚未配置')
@@ -855,8 +865,8 @@ def main(project):
     require(isinstance(BRANCHES, list) and all(isinstance(branch, str) and branch for branch in BRANCHES) and
             (BRANCHES == ['*'] or ('main' in BRANCHES and '*' not in BRANCHES)), '分支同步范围无效')
     require(all(re.fullmatch(r'[A-Za-z0-9_.-]+', name) and name not in ('.', '..')
-                for name in (FORGEJO_OWNER, FORGEJO_REPO, GITHUB_OWNER, GITHUB_REPO)), '仓库名称配置无效')
-    for url in (FORGEJO_GIT, GITHUB_GIT):
+                for name in (GITEA_OWNER, GITEA_REPO, GITHUB_OWNER, GITHUB_REPO)), '仓库名称配置无效')
+    for url in (GITEA_GIT, GITHUB_GIT):
         require(not url.startswith('-') and '::' not in url, 'Git 远端地址配置无效')
         if url.startswith('https://'):
             require(not urllib.parse.urlsplit(url).query, 'Git URL 不得携带查询凭据')
@@ -866,18 +876,18 @@ def main(project):
                     'Git URL 必须使用配置好的 SSH 或 HTTPS')
             if url.startswith('ssh://'):
                 require(urllib.parse.urlsplit(url).password is None, 'Git URL 不得携带密码')
-    forgejo_token = load_token('Forgejo', 'FORGEJO_TOKEN')
+    gitea_token = load_token('Gitea', 'GITEA_TOKEN')
     github_token = load_token('GitHub', 'GITHUB_TOKEN')
-    source = API(f'{FORGEJO_API.rstrip("/")}/repos/{FORGEJO_OWNER}/{FORGEJO_REPO}',
-                 'token ' + forgejo_token, FORGEJO_DOWNLOAD_HOSTS)
+    source = API(f'{GITEA_API.rstrip("/")}/repos/{GITEA_OWNER}/{GITEA_REPO}',
+                 'token ' + gitea_token, GITEA_DOWNLOAD_HOSTS)
     target = API(f'https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}',
                  'Bearer ' + github_token, GITHUB_DOWNLOAD_HOSTS)
     require(shutil.which('git'), '缺少命令：git')
     require(os.environ.get('CONTROL_REF') == 'refs/heads/main', 'Sync must run from trusted main')
-    with credentials('sync', {FORGEJO_GIT: forgejo_token, GITHUB_GIT: github_token}) as auth:
+    with credentials('sync', {GITEA_GIT: gitea_token, GITHUB_GIT: github_token}) as auth:
         with tempfile.TemporaryDirectory(prefix='sub2api-sync-', dir=Path(auth).parent) as directory:
             # Registry usernames are fixed repository owners, never discovered from a developer HOME.
-            login(auth, 'git.134333.xyz', FORGEJO_OWNER, forgejo_token)
+            login(auth, 'git.134333.xyz', GITEA_OWNER, gitea_token)
             login(auth, 'ghcr.io', GITHUB_OWNER, github_token)
             os.environ['CI_REGISTRY_AUTH'] = auth
             sync(Path(directory), source, target, project)

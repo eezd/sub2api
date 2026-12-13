@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
-    if: forgejo.ref == 'refs/heads/main'
+    if: gitea.ref == 'refs/heads/main'
     runs-on: docker
     timeout-minutes: 115
     container:
@@ -29,7 +29,7 @@ jobs:
     steps:
       - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ forgejo.sha }}
+          ref: ${{ gitea.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install release tools
@@ -42,31 +42,31 @@ jobs:
           RUNNER_TEMP: ${{ runner.temp }}
           SOURCE_BRANCH: ${{ inputs.source_branch }}
           SOURCE_SHA: ${{ inputs.source_sha }}
-          CONTROL_REF: ${{ forgejo.ref }}
-          CONTROL_SHA: ${{ forgejo.sha }}
-          CI_RUN_ID: ${{ forgejo.run_id }}
-          CI_RUN_ATTEMPT: ${{ forgejo.run_attempt }}
-          FORGEJO_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          RELEASE_CONTEXT: ${{ runner.temp }}/sub2api-release-${{ forgejo.run_id }}-${{ forgejo.run_attempt }}.json
+          CONTROL_REF: ${{ gitea.ref }}
+          CONTROL_SHA: ${{ gitea.sha }}
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          GITEA_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_CONTEXT: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}.json
         run: python3 scripts/resolve-release.py
       - name: Build and publish fixed source once
         env:
           RUNNER_TEMP: ${{ runner.temp }}
-          CONTROL_REF: ${{ forgejo.ref }}
-          CONTROL_SHA: ${{ forgejo.sha }}
-          RELEASE_CONTEXT: ${{ runner.temp }}/sub2api-release-${{ forgejo.run_id }}-${{ forgejo.run_attempt }}.json
-          FORGEJO_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-          CI_RUN_ID: ${{ forgejo.run_id }}
-          CI_RUN_ATTEMPT: ${{ forgejo.run_attempt }}
-          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ forgejo.run_id }}-${{ forgejo.run_attempt }}/docker
+          CONTROL_REF: ${{ gitea.ref }}
+          CONTROL_SHA: ${{ gitea.sha }}
+          RELEASE_CONTEXT: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}.json
+          GITEA_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}/docker
         run: |
           python3 scripts/manual-release.py
       - name: Clean only this run
         if: always()
         env:
           RUNNER_TEMP: ${{ runner.temp }}
-          CI_RUN_ID: ${{ forgejo.run_id }}
-          CI_RUN_ATTEMPT: ${{ forgejo.run_attempt }}
-          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ forgejo.run_id }}-${{ forgejo.run_attempt }}/docker
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}/docker
         run: |
           python3 scripts/manual-release.py --cleanup

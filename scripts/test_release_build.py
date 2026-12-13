@@ -77,7 +77,7 @@ class ReleaseBuildTests(unittest.TestCase):
         self.scratch = None
         self.enterContext(patch.dict(os.environ, {'DOCKER_HOST': 'tcp://docker:2376', 'DOCKER_TLS_VERIFY': '1',
                                                   'DOCKER_CERT_PATH': '/fixture/parent-certs',
-                                                  'FORGEJO_RELEASE_TOKEN': 'synthetic-publisher-secret'}, clear=True))
+                                                  'GITEA_RELEASE_TOKEN': 'synthetic-publisher-secret'}, clear=True))
         self.enterContext(patch.object(release_build, 'ROOT', self.root))
         self.enterContext(patch.object(release_build, 'run', side_effect=self.command))
         self.enterContext(patch.object(release_build.subprocess, 'run', side_effect=self.process))
@@ -85,6 +85,7 @@ class ReleaseBuildTests(unittest.TestCase):
         self.enterContext(patch.object(release_build, 'cleanup', side_effect=lambda *args: self.events.append(('cleanup', args))))
         self.ready = self.enterContext(patch.object(release_build, 'wait_for'))
         self.enterContext(patch.object(release_build, 'copy_artifact', side_effect=self.artifact))
+        self.enterContext(patch.object(release_build, 'ensure_amd64_index'))
         self.enterContext(patch.object(release_build, 'oci_image', return_value={'ref': 'fixture'}))
 
     def maybe_fail(self, stage, args):
@@ -142,7 +143,7 @@ class ReleaseBuildTests(unittest.TestCase):
             elif self.failure == 'runtime-timeout':
                 raise subprocess.TimeoutExpired(args, 60)
             self.assertEqual(kwargs['timeout'], 60)
-            self.assertNotIn('FORGEJO_RELEASE_TOKEN', kwargs['env'])
+            self.assertNotIn('GITEA_RELEASE_TOKEN', kwargs['env'])
             return subprocess.CompletedProcess(args, int(self.failure == 'runtime-start'), stdout=output)
         if args[:3] == ['docker', 'start', '-a']:
             kwargs['stdout'].write(self.candidate_log)
@@ -189,13 +190,12 @@ class ReleaseBuildTests(unittest.TestCase):
             self.assertNotIn('synthetic-publisher-secret', ' '.join(args))
             self.assertNotIn(':2375', ' '.join(args))
         self.assertEqual(self.pipe.call_args.args[0], ['git', '-C', str(self.root), 'archive', 'a' * 40])
-        self.assertNotIn('FORGEJO_RELEASE_TOKEN', self.pipe.call_args.kwargs['env'])
+        self.assertNotIn('GITEA_RELEASE_TOKEN', self.pipe.call_args.kwargs['env'])
         self.assertTrue(self.archive_output.closed)
         self.assertFalse(self.scratch.exists())
         metadata = json.loads((self.output / 'build.json').read_text())
-        self.assertEqual(len(metadata['packages']), 6)
-        self.assertEqual(metadata['verification']['cross_compiled'], ['darwin/amd64', 'darwin/arm64',
-                                                                      'linux/arm64', 'windows/amd64', 'windows/arm64'])
+        self.assertEqual(len(metadata['packages']), 1)
+        self.assertEqual(metadata['verification']['cross_compiled'], [])
         self.assert_cleanup_complete(include_buildx=True, include_runtime=True)
 
     def test_image_context_preserves_public_modes_under_private_umask(self):
@@ -333,6 +333,95 @@ class ReleaseBuildTests(unittest.TestCase):
                 else:
                     self.assert_cleanup_complete(include_buildx=True)
                 self.assertFalse(self.scratch.exists())
+
+
+class SinglePlatformArtifactTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.archive = self.directory / 'image.oci'
+
+    def fixture(self, platforms, *, direct=False):
+        import hashlib
+        contents = {'oci-layout': b'{"imageLayoutVersion":"1.0.0"}'}
+        def blob(value, media):
+            content = json.dumps(value).encode()
+            digest = hashlib.sha256(content).hexdigest()
+            contents['blobs/sha256/' + digest] = content
+            return dict(mediaType=media, digest='sha256:' + digest, size=len(content))
+        manifests = []
+        for arch in platforms:
+            config = blob(dict(os='linux', architecture=arch), 'application/vnd.oci.image.config.v1+json')
+            descriptor = blob(dict(schemaVersion=2, config=config, layers=[]),
+                              'application/vnd.oci.image.manifest.v1+json')
+            descriptor['platform'] = dict(os='linux', architecture=arch)
+            manifests.append(descriptor)
+        top = manifests[0] if direct else blob(dict(schemaVersion=2, manifests=manifests),
+                                               'application/vnd.oci.image.index.v1+json')
+        top['annotations'] = {'org.opencontainers.image.ref.name': 'v2.29.2-custom.1'}
+        contents['index.json'] = json.dumps(dict(schemaVersion=2, manifests=[top])).encode()
+        with tarfile.open(self.archive, 'w') as archive:
+            for name, content in contents.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(content)
+                archive.addfile(entry, io.BytesIO(content))
+
+    def test_direct_buildx_manifest_becomes_single_child_index_preserving_version(self):
+        self.fixture(['amd64'], direct=True)
+        release_build.ensure_amd64_index(self.archive)
+        image = release_build.oci_image(self.archive, 'v2.29.2-custom.1', 6)
+        self.assertEqual(set(image['platforms']), {'linux/amd64'})
+        with tarfile.open(self.archive) as archive:
+            index = json.load(archive.extractfile('index.json'))
+        self.assertEqual(index['manifests'][0]['annotations']['org.opencontainers.image.ref.name'], 'v2.29.2-custom.1')
+        before = self.archive.read_bytes()
+        release_build.ensure_amd64_index(self.archive)
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_schema6_rejects_dual_platform_and_legacy_schemas_require_both_platforms(self):
+        self.fixture(['amd64', 'arm64'])
+        with self.assertRaisesRegex(ValueError, 'platforms differ'):
+            release_build.oci_image(self.archive, 'v2.29.2-custom.1', 6)
+        for schema in (None, 4, 5):
+            self.assertEqual(len(release_build.oci_image(self.archive, 'v2.29.2-custom.1', schema)['platforms']), 2)
+        self.fixture(['amd64'])
+        for schema in (None, 4, 5):
+            with self.subTest(schema=schema), self.assertRaisesRegex(ValueError, 'platforms differ'):
+                release_build.oci_image(self.archive, 'v2.29.2-custom.1', schema)
+
+    def test_direct_arm64_cannot_be_relabelled_amd64(self):
+        self.fixture(['arm64'], direct=True)
+        with self.assertRaisesRegex(ValueError, 'Expected native linux/amd64'):
+            release_build.ensure_amd64_index(self.archive)
+
+    def test_measured_binary_fits_bounded_budget_but_upload_and_oversize_limits_stay_strict(self):
+        entry = tarfile.TarInfo('sub2api-linux-amd64')
+        for size, limit, accepted in ((182_673_568, release_build.BINARY_LIMIT, True),
+                                     (256_000_000, release_build.BINARY_LIMIT, False),
+                                     (182_673_568, release_build.LIMIT, False)):
+            entry.size = size
+            stream, process = MagicMock(), MagicMock()
+            stream.next.side_effect = [entry, None]
+            stream.extractfile.return_value = io.BytesIO(b'fixture')
+            process.stdout = io.BytesIO()
+            process.wait.return_value = 0
+            process.__enter__.return_value = process
+            output = self.directory / str(limit)
+            with self.subTest(size=size, limit=limit), patch.object(release_build.subprocess, 'Popen', return_value=process), \
+                 patch.object(release_build.tarfile, 'open') as opened:
+                opened.return_value.__enter__.return_value = stream
+                if accepted:
+                    release_build.copy_artifact('candidate', entry.name, output, limit)
+                    self.assertEqual(output.read_bytes(), b'fixture')
+                    output.unlink()
+                else:
+                    with self.assertRaisesRegex(ValueError, 'oversized candidate artifact'):
+                        release_build.copy_artifact('candidate', entry.name, output, limit)
+                    self.assertFalse(output.exists())
+        self.assertEqual(release_build.LIMIT, 90_000_000)
+        self.assertEqual(release_build.PLATFORMS, ('linux/amd64',))
+        self.assertEqual(release_build.names('v2.29.2-custom.1', 6), ['sub2api_v2.29.2-custom.1_linux_amd64.tar.gz'])
+        for schema in (None, 4, 5):
+            self.assertEqual(len(release_build.names('v2.29.2-custom.1', schema)), 6)
 
 
 if __name__ == '__main__':

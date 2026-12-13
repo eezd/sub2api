@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trusted Forgejo release controller. Run only from the workflow on main."""
+"""Trusted Gitea release controller. Run only from the workflow on main."""
 
 from collections import deque
 import datetime as dt
@@ -26,8 +26,9 @@ HEX = re.compile(r'[0-9a-f]{40}')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'v([0-9]+\.[0-9]+\.[0-9]+)-custom\.([0-9]+)')
 # Update only after an explicitly approved integration of a new official upstream release.
-UPSTREAM_TAG = 'v2.28.7'
-UPSTREAM_COMMIT = '3d79330e71f2c060163894facc153e4631c9a0cd'
+UPSTREAM_TAG = 'v2.29.2'
+UPSTREAM_COMMIT = 'e95775e48f17a2455d06931f2dfdbb978bb703f6'
+HISTORY_MODE = 'gitea'  # forgejo-imports is an explicitly approved historical deployment only.
 WORKFLOW = 'release.yml'
 LEGACY_WORKFLOW = 'sub2api-manual-release.yml'
 CONTEXT_KEYS = ('source_branch_head', 'release_inputs', 'control_sha', 'release_run_id', 'release_request_id')
@@ -42,8 +43,8 @@ def packed(value):
     return (json.dumps(value, sort_keys=True, indent=2) + '\n').encode()
 
 
-def originals(version):
-    return [*names(version), 'SHA256SUMS', 'build.json', 'image.oci']
+def originals(version, schema=6):
+    return [*names(version, schema), 'SHA256SUMS', 'build.json', 'image.oci']
 
 
 def utc_now():
@@ -54,31 +55,31 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-class Forgejo:
+class Gitea:
     def __init__(self, token):
-        require(token, 'Missing FORGEJO_RELEASE_TOKEN')
+        require(token, 'Missing GITEA_RELEASE_TOKEN')
         self.token = token
 
     def request(self, path, method='GET', data=None, *, missing=False, raw=False,
                 content_type='application/json'):
         url = path if path.startswith('https://') else API + path
         parsed = urllib.parse.urlsplit(url)
-        require((parsed.scheme, parsed.netloc) == ('https', 'git.134333.xyz'), 'Unexpected authenticated Forgejo origin')
+        require((parsed.scheme, parsed.netloc) == ('https', 'git.134333.xyz'), 'Unexpected authenticated Gitea origin')
         if data is not None and not isinstance(data, bytes):
             data = json.dumps(data).encode()
         headers = {'Content-Type': content_type, 'Accept': 'application/octet-stream' if raw else 'application/json',
-                   'User-Agent': 'sub2api-forgejo-release'}
+                   'User-Agent': 'sub2api-gitea-release'}
         try:
             with http_request(url, 'token ' + self.token, method=method, data=data, headers=headers,
                               timeout=180, limit=LIMIT) as (status, _, response):
                 if missing and status == 404:
                     return None
                 if not 200 <= status < 300:
-                    raise RuntimeError(f'Forgejo {method} {parsed.path}: HTTP {status}')
+                    raise RuntimeError(f'Gitea {method} {parsed.path}: HTTP {status}')
                 result = response.read(LIMIT + 1)
         except OSError:
-            raise RuntimeError(f'Forgejo {method} {parsed.path}: network error; reconcile before retrying') from None
-        require(len(result) <= LIMIT, 'Oversized Forgejo response')
+            raise RuntimeError(f'Gitea {method} {parsed.path}: network error; reconcile before retrying') from None
+        require(len(result) <= LIMIT, 'Oversized Gitea response')
         return result if raw else json.loads(result) if result else None
 
     def pages(self, path):
@@ -98,13 +99,14 @@ class Forgejo:
             return release
         drafts = self.repo('/releases?draft=true&tag_filter=' + version)
         matches = [row for row in drafts if row['tag_name'] == version]
-        require(len(matches) <= 1, f'Multiple Forgejo releases for {version}')
+        require(len(matches) <= 1, f'Multiple Gitea releases for {version}')
         return matches[0] if matches else None
 
     def assets(self, release):
-        rows = self.repo(f'/releases/{release["id"]}/assets')
+        # Gitea returns the complete attachment list on the Release object.
+        rows = self.repo(f'/releases/{release["id"]}')["assets"]
         assets = {row['name']: row for row in rows}
-        require(len(assets) == len(rows), 'Duplicate Forgejo release attachment')
+        require(len(assets) == len(rows), 'Duplicate Gitea release attachment')
         return assets
 
     def download(self, asset):
@@ -165,7 +167,7 @@ def matches_release(release, row):
     version = row['version']
     require(release and release['tag_name'] == version and release['name'] == version and
             release['body'] == row['body'] and release['prerelease'] is False,
-            f'Forgejo Release conflicts with version {version}')
+            f'Gitea Release conflicts with version {version}')
 
 
 def tag(api, row, *, create=False):
@@ -181,7 +183,7 @@ def tag(api, row, *, create=False):
 
 def file_hashes(metadata):
     packages = {pkg['name']: pkg['sha256'] for pkg in metadata['packages']}
-    require(len(packages) == len(metadata['packages']) and set(packages) == set(names(metadata['version'])) and
+    require(len(packages) == len(metadata['packages']) and set(packages) == set(names(metadata['version'], metadata.get('schema'))) and
             all(SHA256.fullmatch(value) for value in packages.values()), 'Invalid package manifest')
     return packages
 
@@ -189,9 +191,9 @@ def file_hashes(metadata):
 def image_metadata(metadata):
     image = metadata['image']
     require(image['ref'] == f'{IMAGE}:{metadata["version"]}' and
-            set(image['platforms']) == {'linux/amd64', 'linux/arm64'} and
+            set(image['platforms']) == ({'linux/amd64'} if metadata.get('schema') == 6 else {'linux/amd64', 'linux/arm64'}) and
             all(value.startswith('sha256:') and SHA256.fullmatch(value[7:])
-                for value in [image['digest'], *image['platforms'].values()]), 'Invalid Forgejo image identity')
+                for value in [image['digest'], *image['platforms'].values()]), 'Invalid Gitea image identity')
     return image
 
 
@@ -204,19 +206,19 @@ def verify_sums(content, packages):
 
 
 def verify_artifacts(directory, row, proof):
-    require(set(proof) == set(originals(row['version'])) and
+    require(set(proof) == set(originals(row['version'], row.get('schema'))) and
             all(sha(directory / name) == value for name, value in proof.items()), 'Build artifact hash mismatch')
     metadata = json.loads((directory / 'build.json').read_text())
     require(all(metadata[key] == row[key] for key in ('version', 'source_sha', 'source_branch', 'previous_tag', 'built_at')),
             'Build belongs to a different release')
-    if row.get('schema') == 5:
-        require(metadata.get('schema') == 5 and all(metadata.get(key) == row[key] for key in CONTEXT_KEYS),
+    if row.get('schema') in (5, 6):
+        require(metadata.get('schema') == row['schema'] and all(metadata.get(key) == row[key] for key in CONTEXT_KEYS),
                 'Build context differs from current Actions run')
         validate_context(metadata)
     packages = file_hashes(metadata)
     require(all(proof[name] == value for name, value in packages.items()), 'Invalid package manifest')
     verify_sums((directory / 'SHA256SUMS').read_bytes(), packages)
-    require(image_metadata(metadata) == oci_image(directory / 'image.oci', row['version']), 'Build OCI mismatch')
+    require(image_metadata(metadata) == oci_image(directory / 'image.oci', row['version'], row.get('schema')), 'Build OCI mismatch')
     return metadata
 
 
@@ -227,7 +229,7 @@ def inspect_registry(authfile, reference):
         if result.returncode in (1, 2) and any(code in result.stderr.lower() for code in
                                                (b'manifest unknown', b'name unknown')):
             return None
-        raise RuntimeError('Cannot inspect Forgejo Registry manifest')
+        raise RuntimeError('Cannot inspect Gitea Registry manifest')
     return result.stdout
 
 
@@ -236,7 +238,8 @@ def registry(authfile, image, directory=None):
     raw = inspect_registry(authfile, ref)
     if directory is not None:
         # Publish children first. Never let --all implicitly create an incomplete version tag.
-        for arch in ('amd64', 'arm64'):
+        for platform in sorted(image['platforms']):
+            arch = platform.split('/')[1]
             arch_ref = ref + '-' + arch
             wanted = image['platforms']['linux/' + arch]
             leaf = inspect_registry(authfile, arch_ref)
@@ -246,19 +249,19 @@ def registry(authfile, image, directory=None):
                                 'oci-archive:' + str(directory / 'image.oci'), 'docker://' + arch_ref],
                                check=True, env=child_env())
                 leaf = inspect_registry(authfile, arch_ref)
-            require(leaf is not None and 'sha256:' + digest(leaf) == wanted, 'Forgejo architecture tag conflict')
+            require(leaf is not None and 'sha256:' + digest(leaf) == wanted, 'Gitea architecture tag conflict')
         if raw is None:
             subprocess.run(['skopeo', 'copy', '--multi-arch=index-only', '--preserve-digests',
                             '--dest-authfile', authfile, 'oci-archive:' + str(directory / 'image.oci'),
                             'docker://' + ref], check=True, env=child_env())
             raw = inspect_registry(authfile, ref)
-    require(raw is not None and 'sha256:' + digest(raw) == expected, 'Forgejo Registry digest conflict')
+    require(raw is not None and 'sha256:' + digest(raw) == expected, 'Gitea Registry digest conflict')
     manifests = json.loads(raw)['manifests']
     platforms = {f'{item["platform"]["os"]}/{item["platform"]["architecture"]}': item['digest'] for item in manifests}
-    require(len(manifests) == 2 and platforms == image['platforms'], 'Forgejo Registry platforms differ')
+    require(len(manifests) == len(image['platforms']) and platforms == image['platforms'], 'Gitea Registry platforms differ')
     for value in platforms.values():
         leaf = inspect_registry(authfile, IMAGE + '@' + value)
-        require(leaf is not None and 'sha256:' + digest(leaf) == value, 'Forgejo Registry platform manifest not readable')
+        require(leaf is not None and 'sha256:' + digest(leaf) == value, 'Gitea Registry platform manifest not readable')
 
 
 def public_registry(authfile, image, *, arch_tags=False):
@@ -266,11 +269,12 @@ def public_registry(authfile, image, *, arch_tags=False):
     with anonymous() as empty:
         registry(empty, image)
         if arch_tags:
-            for arch in ('amd64', 'arm64'):
+            for platform in sorted(image['platforms']):
+                arch = platform.split('/')[1]
                 for auth in (authfile, empty):
                     raw = inspect_registry(auth, image['ref'] + '-' + arch)
                     require(raw is not None and 'sha256:' + digest(raw) == image['platforms']['linux/' + arch],
-                            'Forgejo architecture tag not publicly readable')
+                            'Gitea architecture tag not publicly readable')
 
 
 def latest(api, authfile):
@@ -284,7 +288,7 @@ def latest(api, authfile):
     if chosen is None:
         return
     # Historical completed versions are reusable, but do not manufacture new aliases for imports.
-    if chosen.get('schema') != 5:
+    if chosen.get('schema') not in (5, 6):
         return
     for version, (release, row, proof) in history.items():
         if version == chosen['version']:
@@ -292,7 +296,8 @@ def latest(api, authfile):
     public_registry(authfile, chosen['image'], arch_tags=True)
     ref = IMAGE + ':latest'
     raw = inspect_registry(authfile, ref)
-    check_alias('sha256:' + digest(raw) if raw is not None else None, chosen, records, ancestor, endpoint=ref)
+    check_alias('sha256:' + digest(raw) if raw is not None else None, chosen, records, ancestor,
+                endpoint=ref if HISTORY_MODE == 'forgejo-imports' else None)
     if raw is None or 'sha256:' + digest(raw) != chosen['image']['digest']:
         subprocess.run(['skopeo', 'copy', '--multi-arch=index-only', '--preserve-digests', '--authfile', authfile,
                         'docker://' + IMAGE + '@' + chosen['image']['digest'], 'docker://' + ref],
@@ -306,15 +311,15 @@ def marker(row, build_sha):
 
 def verify(api, release, row, proof, *, complete=False, draft=False):
     matches_release(release, row)
-    require(release['draft'] is draft, 'Unexpected Forgejo Release draft state')
+    require(release['draft'] is draft, 'Unexpected Gitea Release draft state')
     assets = api.assets(release)
     expected = set(proof) - {'image.oci'}
-    require(expected <= assets.keys() <= expected | {COMPLETE}, 'Unexpected Forgejo Release attachment set')
+    require(expected <= assets.keys() <= expected | {COMPLETE}, 'Unexpected Gitea Release attachment set')
     for name in expected:
-        require(digest(api.download(assets[name])) == proof[name], f'Forgejo attachment digest differs: {name}')
+        require(digest(api.download(assets[name])) == proof[name], f'Gitea attachment digest differs: {name}')
     if complete or COMPLETE in assets:
         require(COMPLETE in assets and json.loads(api.download(assets[COMPLETE])) == marker(row, proof['build.json']),
-                'Missing or conflicting Forgejo completion record')
+                'Missing or conflicting Gitea completion record')
 
 
 def publish(api, authfile, row, directory, proof):
@@ -398,7 +403,8 @@ def verify_build():
     worker_build_engine()
     version = version_for([])  # Verification-only package label; no counter is queried or consumed.
     row = {'version': version, 'source_sha': commit, 'source_branch': branch,
-           'built_at': utc_now(), 'previous_tag': None}
+           'built_at': utc_now(), 'previous_tag': None, 'schema': 6,
+           **{key: context()[key] for key in CONTEXT_KEYS}}
     with tempfile.TemporaryDirectory(prefix='sub2api-verify-') as scratch:
         build(Path(scratch), row, run_id)
     print(f'Build verified (verification-only label, not allocated): {version} ({commit}); nothing published', flush=True)
@@ -421,8 +427,8 @@ def release_history(api):
     for release in api.pages(path):
         version = release['tag_name']
         if not VERSION.fullmatch(version):
-            continue  # Imported historical distribution tags are not Forgejo baselines.
-        require(version not in seen, f'Duplicate Forgejo Release for {version}')
+            continue  # Imported historical distribution tags are not Gitea baselines.
+        require(version not in seen, f'Duplicate Gitea Release for {version}')
         seen.add(version)
         assets = api.assets(release)
         if COMPLETE not in assets:
@@ -430,17 +436,18 @@ def release_history(api):
             continue
         require(release['draft'] is False and release['prerelease'] is False,
                 f'Completion record on non-final Release: {version}')
-        expected = set(names(version)) | {'build.json', 'SHA256SUMS', COMPLETE}
-        require(assets.keys() == expected, f'Completed Release has unexpected attachments: {version}')
+        require('build.json' in assets, f'Completed Release is missing build.json: {version}')
         build_bytes = api.download(assets['build.json'])
         metadata = json.loads(build_bytes)
+        expected = set(names(version, metadata.get('schema'))) | {'build.json', 'SHA256SUMS', COMPLETE}
+        require(assets.keys() == expected, f'Completed Release has unexpected attachments: {version}')
         row = dict(metadata, body=release['body'], completed_at=release['published_at'])
         validate_metadata(row, version)
         require(dt.datetime.fromisoformat(row['completed_at']).tzinfo is not None,
-                f'Invalid Forgejo Release timestamp: {version}')
+                f'Invalid Gitea Release timestamp: {version}')
         matches_release(release, row)
         require(json.loads(api.download(assets[COMPLETE])) == marker(row, digest(build_bytes)),
-                f'Invalid Forgejo completion record: {version}')
+                f'Invalid Gitea completion record: {version}')
         sums = api.download(assets['SHA256SUMS'])
         proof = file_hashes(metadata)
         image_metadata(metadata)
@@ -453,20 +460,20 @@ def release_history(api):
 
 
 def validate_metadata(row, version):
-    require(row.get('schema') in (None, 4, 5), 'Unknown completed build schema')
-    if row.get('schema') == 5:
+    require(row.get('schema') in (None, 4, 5, 6), 'Unknown completed build schema')
+    if row.get('schema') in (5, 6):
         from delivery_ci import validate_provenance
         validate_provenance(row)
     require(row['version'] == version and HEX.fullmatch(row['source_sha']) and
             VERSION.fullmatch(version) and row['source_branch'] and
             (row['previous_tag'] is None or VERSION.fullmatch(row['previous_tag'])) and
             isinstance(row['body'], str) and dt.datetime.fromisoformat(row['built_at']).tzinfo is not None,
-            f'Malformed Forgejo build metadata: {version}')
+            f'Malformed Gitea build metadata: {version}')
 
 
 def attempt_identity(row):
     keys = ('version', 'source_sha', 'source_branch', 'run_id', 'request_id', 'control_sha', 'actor_id')
-    if row.get('schema') == 5:
+    if row.get('schema') in (5, 6):
         keys += ('schema', *CONTEXT_KEYS)
     return {key: row[key] for key in keys}
 
@@ -480,6 +487,9 @@ def failed_attempt(api, row, current_run):
             owner['source_branch'] == row['source_branch'] and HEX.fullmatch(owner['control_sha']) and
             re.fullmatch(r'[0-9]+-[0-9]+', owner['run_id']) and
             str(uuid.UUID(owner['request_id'])) == owner['request_id'], 'Unknown unfinished version ownership')
+    require(owner.get('schema') != 6,
+            'Gitea schema6 recovery requires independent Resolve source once run/attempt logs; '
+            'trusted log API is not yet verified; no deletion allowed')
     old_id = int(owner['run_id'].split('-')[0])
     require(old_id != int(current_run.split('-')[0]), 'Cannot clean up an active or rerun task')
     previous = api.repo('/actions/runs/' + str(old_id))
@@ -487,7 +497,7 @@ def failed_attempt(api, row, current_run):
     workflow = WORKFLOW if owner.get('schema') == 5 else LEGACY_WORKFLOW
     expected_inputs = owner.get('release_inputs') if owner.get('schema') == 5 else {
         'source_branch': owner['source_branch'], 'source_sha': owner['source_sha'], 'request_id': owner['request_id']}
-    require(owner.get('schema') in (None, 4, 5), 'Unknown unfinished build schema')
+    require(owner.get('schema') in (None, 4, 5, 6), 'Unknown unfinished build schema')
     if owner.get('schema') == 5:
         from delivery_ci import validate_provenance
         validate_provenance(owner)
@@ -595,7 +605,7 @@ def validate_unfinished(api, row, run_id, release, snapshot):
                 release['prerelease'] is False and release['author']['id'] == previous['actor_id'],
                 'Unknown unfinished Release identity')
         assets = api.assets(release)
-        require(COMPLETE not in assets and assets.keys() <= set(originals(row['version'])) - {'image.oci'},
+        require(COMPLETE not in assets and assets.keys() <= set(originals(row['version'], row.get('schema'))) - {'image.oci'},
                 'Unknown or completed Release must not be deleted')
         if 'build.json' in assets:
             metadata = json.loads(api.download(assets['build.json']))
@@ -633,7 +643,7 @@ def continue_release(api, authfile, branch, commit, run_id):
     if completed:
         release, row, proof = completed[0]
         verify(api, release, row, proof, complete=True)
-        public_registry(authfile, row['image'], arch_tags=row.get('schema') == 5)
+        public_registry(authfile, row['image'], arch_tags=row.get('schema') in (5, 6))
         if branch == row['source_branch'] == 'main':
             latest(api, authfile)
         return row['version']
@@ -662,7 +672,7 @@ def continue_release(api, authfile, branch, commit, run_id):
     value = context()
     value['version'] = version
     Path(os.environ['RELEASE_CONTEXT']).write_bytes(packed(value))
-    row.update(schema=5, **{key: value[key] for key in CONTEXT_KEYS})
+    row.update(schema=6, **{key: value[key] for key in CONTEXT_KEYS})
     row.update(built_at=utc_now(), previous_tag=previous['version'] if previous else None,
                body=notes(previous, commit), run_id=run_id, request_id=value['release_request_id'], actor_id=api.actor_id)
     with tempfile.TemporaryDirectory(prefix='build-', dir=Path(authfile).parent) as scratch:
@@ -685,12 +695,12 @@ def continue_release(api, authfile, branch, commit, run_id):
 def execute():
     branch, commit, run_id = release_inputs()
     os.umask(0o077)
-    api = Forgejo(os.environ.get('FORGEJO_RELEASE_TOKEN'))
+    api = Gitea(os.environ.get('GITEA_RELEASE_TOKEN'))
     with credentials('release', {WEB + '.git': api.token}) as authfile:
         actor = api.request('/user')
         repo = api.repo()
         require(actor.get('login') and repo.get('full_name') == REPO and repo.get('private') is False and
-                repo.get('permissions', {}).get('push') is True, 'Release requires write access to the public Forgejo primary')
+                repo.get('permissions', {}).get('push') is True, 'Release requires write access to the public Gitea primary')
         api.actor_id = actor['id']
         value = context()
         api.git('fetch', '--no-tags', WEB + '.git', 'refs/heads/' + branch)
@@ -700,7 +710,7 @@ def execute():
         login(authfile, 'git.134333.xyz', actor['login'], api.token)
         os.environ['CI_REGISTRY_AUTH'] = authfile
         version = continue_release(api, authfile, branch, commit, run_id)
-    print('Verified Forgejo release:', WEB + '/releases/tag/' + version, flush=True)
+    print('Verified Gitea release:', WEB + '/releases/tag/' + version, flush=True)
 
 
 if __name__ == '__main__':

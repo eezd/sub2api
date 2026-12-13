@@ -55,23 +55,32 @@ class BaselineTests(unittest.TestCase):
 
 
 class CustomVersionTests(unittest.TestCase):
+    def test_gitea_assets_reads_fresh_release_asset_array_without_pagination(self):
+        api = release.Gitea('synthetic')
+        with patch.object(api, 'repo', return_value={'assets': [{'name': 'build.json', 'id': 2}]}) as repo:
+            self.assertEqual(api.assets({'id': 42}), {'build.json': {'name': 'build.json', 'id': 2}})
+        repo.assert_called_once_with('/releases/42')
+        with patch.object(api, 'repo', return_value={'assets': [{'name': 'same'}, {'name': 'same'}]}):
+            with self.assertRaisesRegex(ValueError, 'Duplicate Gitea release attachment'):
+                api.assets({'id': 42})
+
     def test_counter_is_numeric_and_only_uses_pinned_upstream_base(self):
-        self.assertEqual(release.UPSTREAM_TAG, 'v2.28.7')
-        self.assertEqual(release.UPSTREAM_COMMIT, '3d79330e71f2c060163894facc153e4631c9a0cd')
-        self.assertEqual(release.version_for([]), 'v2.28.7-custom.1')
-        self.assertEqual(release.version_for({'v2.28.7-custom.2', 'v2.28.7-custom.9',
-                         'v2.28.7-custom.10', 'v2.26.0-custom.999', 'v2.24.1-custom.999',
-                         '20261121-aaaaaaaa', 'v2.28.7'}), 'v2.28.7-custom.11')
+        self.assertEqual(release.UPSTREAM_TAG, 'v2.29.2')
+        self.assertEqual(release.UPSTREAM_COMMIT, 'e95775e48f17a2455d06931f2dfdbb978bb703f6')
+        self.assertEqual(release.version_for([]), 'v2.29.2-custom.1')
+        self.assertEqual(release.version_for({'v2.29.2-custom.2', 'v2.29.2-custom.9',
+                         'v2.29.2-custom.10', 'v2.26.0-custom.999', 'v2.24.1-custom.999',
+                         '20261121-aaaaaaaa', 'v2.29.2'}), 'v2.29.2-custom.11')
 
     def test_remote_tags_and_markerless_legacy_releases_both_occupy_numbers(self):
         api = MagicMock()
-        api.git.return_value = ('a' * 40 + '\trefs/tags/v2.28.7-custom.9\n' +
+        api.git.return_value = ('a' * 40 + '\trefs/tags/v2.29.2-custom.9\n' +
                                 'b' * 40 + '\trefs/tags/v2.24.1-custom.999\n')
-        api.pages.return_value = [{'tag_name': 'v2.28.7-custom.10'}]
+        api.pages.return_value = [{'tag_name': 'v2.29.2-custom.10'}]
         api.assets.return_value = {'checksums.txt': b'legacy'}
         history, unfinished = release.release_history(api)
         self.assertEqual(history, {})  # Historical imports are never completed baselines.
-        self.assertEqual(release.version_for(unfinished), 'v2.28.7-custom.11')
+        self.assertEqual(release.version_for(unfinished), 'v2.29.2-custom.11')
         api.download.assert_not_called()
 
 
@@ -96,8 +105,8 @@ class VerifyBuildTests(unittest.TestCase):
         self.env.update(CONTROL_REF='refs/heads/main', CONTROL_SHA='c' * 40, CI_RUN_ID='123', CI_RUN_ATTEMPT='1',
                         RELEASE_CONTEXT=str(self.context_path))
         self.write_context(self.commit)
-        self.env.pop('FORGEJO_RELEASE_TOKEN', None)
-        self.api = self.enterContext(patch.object(release, 'Forgejo'))
+        self.env.pop('GITEA_RELEASE_TOKEN', None)
+        self.api = self.enterContext(patch.object(release, 'Gitea'))
         self.publish = self.enterContext(patch.object(release, 'publish'))
         self.engine = self.enterContext(patch.object(release, 'worker_build_engine'))
         self.build = self.enterContext(patch.object(release, 'build'))
@@ -120,7 +129,7 @@ class VerifyBuildTests(unittest.TestCase):
         output, row, run_id = self.build.call_args.args
         self.assertEqual(row['source_sha'], self.commit)
         self.assertEqual(row['source_branch'], 'feature/demo')
-        self.assertEqual(row['version'], 'v2.28.7-custom.1')
+        self.assertEqual(row['version'], 'v2.29.2-custom.1')
         self.assertIn('verification-only label, not allocated', stdout.getvalue())
         self.assertEqual(run_id, '123-1')
         self.engine.assert_called_once_with()
@@ -227,7 +236,7 @@ class TransportTests(unittest.TestCase):
     def test_token_only_enters_curl_config_and_post_is_not_replayed(self):
         def curl(args, *, input, stdout, stderr, env):
             self.assertNotIn('fixture-secret', ' '.join(args))
-            self.assertNotIn('FORGEJO_TOKEN', env)
+            self.assertNotIn('GITEA_TOKEN', env)
             self.assertNotIn('--location', args)
             self.assertNotIn('--retry', args)
             self.assertEqual(input, b'header = "Authorization: token fixture-secret"\n')
@@ -237,7 +246,7 @@ class TransportTests(unittest.TestCase):
             stdout.write(b'unchanged')
             return subprocess.CompletedProcess(args, 0)
 
-        with patch.dict(os.environ, {'FORGEJO_TOKEN': 'fixture-secret'}), patch.object(gitea_http.subprocess, 'run', side_effect=curl) as send:
+        with patch.dict(os.environ, {'GITEA_TOKEN': 'fixture-secret'}), patch.object(gitea_http.subprocess, 'run', side_effect=curl) as send:
             with gitea_http.request('https://gitea.test/dispatch', 'token fixture-secret', method='POST', data=b'{}') as result:
                 status, headers, body = result
                 self.assertEqual(status, 302)
@@ -246,7 +255,7 @@ class TransportTests(unittest.TestCase):
         send.assert_called_once()
 
     def test_draft_lookup_falls_back_to_exact_tag(self):
-        api = release.Forgejo('fixture')
+        api = release.Gitea('fixture')
         version = 'v2.22.0-custom.1'
         draft = {'id': 7, 'tag_name': version, 'draft': True}
         with patch.object(api, 'repo', side_effect=[None, [draft]]) as query:
@@ -254,7 +263,7 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(query.call_args_list[1].args, ('/releases?draft=true&tag_filter=' + version,))
 
 
-class FakeForgejo:
+class FakeGitea:
     """Offline server: records every mutation and can lose one upload response."""
 
     actor_id = 7
@@ -340,14 +349,14 @@ class PublisherTests(unittest.TestCase):
         self.row = dict(version='v2.23.1-custom.1', source_sha='a' * 40, source_branch='dev', previous_tag=None,
                         built_at='2025-03-01T00:00:00Z', body='init', run_id='100-1', actor_id=7,
                         request_id='00000000-0000-4000-8000-000000000001', control_sha='c' * 40)
-        self.api = FakeForgejo(self.row)
+        self.api = FakeGitea(self.row)
         self.image = dict(ref=release.IMAGE + ':' + self.row['version'], digest='sha256:' + 'd' * 64,
                           platforms={'linux/amd64': 'sha256:' + 'a' * 64, 'linux/arm64': 'sha256:' + 'b' * 64})
         self.enterContext(patch.dict(os.environ, {'REQUEST_ID': self.row['request_id'], 'TRUSTED_SHA': 'c' * 40}))
         self.enterContext(patch.object(release, 'utc_now', return_value=self.row['built_at']))
         self.enterContext(patch.object(release, 'baseline', return_value=None))
-        self.enterContext(patch.object(release, 'oci_image', side_effect=lambda _path, version:
-                                     dict(self.image, ref=release.IMAGE + ':' + version)))
+        self.enterContext(patch.object(release, 'oci_image', side_effect=lambda _path, version, schema=6:
+                                     self.image_for(version, schema)))
         self.enterContext(patch.object(release, 'inspect_registry', return_value=None))
         self.enterContext(patch.object(release, 'native_tags', side_effect=lambda _: self.api.tags.copy()))
         self.enterContext(patch.object(release, 'tag', side_effect=self.tag))
@@ -375,18 +384,24 @@ class PublisherTests(unittest.TestCase):
         if self.api.annotations[version]['commit']['sha'] != row['source_sha']:
             raise ValueError('Missing or conflicting annotated tag')
 
+    def image_for(self, version, schema):
+        image = dict(self.image, ref=release.IMAGE + ':' + version)
+        if schema == 6:
+            image['platforms'] = {'linux/amd64': self.image['platforms']['linux/amd64']}
+        return image
+
     def build(self, directory, row, *_args):
         self.workspaces.append(directory)
         packages = []
-        for name in release.names(row['version']):
+        for name in release.names(row['version'], row.get('schema')):
             (directory / name).write_bytes((name + ' build ' + str(self.builder.call_count)).encode())
             packages.append({'name': name, 'sha256': release.sha(directory / name)})
         (directory / 'SHA256SUMS').write_bytes(release.sums_bytes({p['name']: p['sha256'] for p in packages}))
         metadata = {key: row[key] for key in ('version', 'source_sha', 'source_branch', 'previous_tag', 'built_at')}
-        if row.get('schema') == 5:
+        if row.get('schema') in (5, 6):
             metadata.update({key: row[key] for key in ('schema', *release.CONTEXT_KEYS)})
         (directory / 'build.json').write_bytes(release.packed(dict(metadata, packages=packages,
-                                         image=dict(self.image, ref=release.IMAGE + ':' + row['version']))))
+                                         image=self.image_for(row['version'], row.get('schema')))))
         (directory / 'image.oci').write_bytes(b'OCI fixture')
 
     def retry(self, branch='dev', run_id='200-1', sha='a' * 40):
@@ -397,6 +412,20 @@ class PublisherTests(unittest.TestCase):
         release.continue_release(self.api, 'auth.json', branch, sha, run_id)
 
     def partial(self):
+        original_build = self.build
+        def legacy_build(directory, row, *args):
+            row['schema'] = 5
+            original_build(directory, row, *args)
+        def legacy_originals(version, schema=6):
+            return [*release.names(version, 5), 'SHA256SUMS', 'build.json', 'image.oci']
+        self.builder.side_effect = legacy_build
+        try:
+            with patch.object(release, 'originals', legacy_originals):
+                self._partial()
+        finally:
+            self.builder.side_effect = original_build
+
+    def _partial(self):
         self.api.fail_upload = release.names(self.row['version'])[0]
         with self.assertRaisesRegex(RuntimeError, 'response lost'):
             self.retry(run_id='100-1')
@@ -405,10 +434,10 @@ class PublisherTests(unittest.TestCase):
                                 owner={'login': 'eezd'}, creator={'id': 7})
         self.api.writes.clear()
 
-    def test_first_release_six_packages_and_completion_last_in_disposable_workspace(self):
+    def test_first_release_linux_amd64_package_and_completion_last_in_disposable_workspace(self):
         self.retry()
         self.assertEqual(self.api.writes[-1], ('upload', release.COMPLETE))
-        self.assertEqual(set(self.api.attachments), set(release.names(self.row['version'])) |
+        self.assertEqual(set(self.api.attachments), set(release.names(self.row['version'], 6)) |
                          {'build.json', 'SHA256SUMS', release.COMPLETE})
         self.assertFalse(self.api.entry['draft'])
         self.assertEqual(self.api.entry['body'], 'init')
@@ -458,6 +487,20 @@ class PublisherTests(unittest.TestCase):
         release.latest.reset_mock()
         self.retry(branch='main')
         release.latest.assert_called_once_with(self.api, 'auth.json')
+
+    def test_schema6_partial_never_deletes_without_independent_gitea_run_logs(self):
+        self.api.fail_upload = 'build.json'
+        with self.assertRaisesRegex(RuntimeError, 'response lost'):
+            self.retry()
+        metadata = json.loads(self.api.attachments['build.json'])
+        self.assertEqual(metadata['schema'], 6)
+        self.assertEqual(len(metadata['packages']), 1)
+        self.assertEqual(set(metadata['image']['platforms']), {'linux/amd64'})
+        self.api.writes.clear()
+        with self.assertRaisesRegex(ValueError, 'trusted log API is not yet verified; no deletion allowed'):
+            self.retry()
+        self.assertEqual(self.api.writes, [])
+        self.assertEqual(self.builder.call_count, 1)
 
     def test_partial_upload_is_deleted_exactly_then_fully_rebuilt(self):
         self.partial()
@@ -556,7 +599,7 @@ class PublisherTests(unittest.TestCase):
         self.retry()
         self.api.attachments[release.COMPLETE] = b'{}'
         self.api.writes.clear()
-        with self.assertRaisesRegex(ValueError, 'Invalid Forgejo completion'):
+        with self.assertRaisesRegex(ValueError, 'Invalid Gitea completion'):
             self.retry()
         self.assertEqual(self.api.writes, [])
         self.assertEqual(self.builder.call_count, 1)
@@ -720,7 +763,12 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [])
 
     def test_historical_no_schema_completed_raw_hash_reused_without_build(self):
-        self.retry()
+        def legacy_build(directory, row, *args):
+            row['schema'] = 5
+            self.build(directory, row, *args)
+        with patch.object(self.builder, 'side_effect', legacy_build), patch.object(release, 'originals',
+                lambda version, schema=6: [*release.names(version, 5), 'SHA256SUMS', 'build.json', 'image.oci']):
+            self.retry()
         metadata = json.loads(self.api.attachments['build.json'])
         for key in ('schema', *release.CONTEXT_KEYS):
             metadata.pop(key, None)
@@ -863,7 +911,7 @@ assert os.environ['REDIS_DB'] == '1'
 
     def test_sync_tool_setup_reads_lfs_flag_from_standalone_script_in_fresh_python(self):
         import yaml
-        workflow = yaml.load((ROOT / '.forgejo/workflows/sync-github.yml').read_text(), Loader=yaml.BaseLoader)
+        workflow = yaml.load((ROOT / '.gitea/workflows/sync-github.yml').read_text(), Loader=yaml.BaseLoader)
         setup = next(step['run'] for step in workflow['jobs']['sync']['steps']
                      if step['name'] == 'Install sync tools')
         with tempfile.TemporaryDirectory() as directory:
@@ -895,25 +943,33 @@ assert os.environ['REDIS_DB'] == '1'
     def test_web_contract_shared_serial_group_and_exact_cleanup(self):
         import yaml
         for filename, job_name in (('release.yml', 'release'), ('sync-github.yml', 'sync')):
-            workflow = yaml.load((ROOT / '.forgejo/workflows' / filename).read_text(), Loader=yaml.BaseLoader)
+            workflow = yaml.load((ROOT / '.gitea/workflows' / filename).read_text(), Loader=yaml.BaseLoader)
+            self.assertNotIn('forgejo.', json.dumps(workflow))
+            self.assertFalse((ROOT / '.forgejo/workflows' / filename).exists())
             self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
             self.assertEqual(workflow['concurrency'], {'group': 'sub2api-delivery', 'cancel-in-progress': 'false'})
             job = workflow['jobs'][job_name]
             self.assertEqual(job['runs-on'], 'docker')
             self.assertNotIn('runner.temp', json.dumps(job.get('env', {})))
             self.assertIn('main', job['if'])
-            self.assertEqual(job['steps'][0]['with']['ref'], '${{ forgejo.sha }}')
+            self.assertEqual(job['steps'][0]['with']['ref'], '${{ gitea.sha }}')
             self.assertEqual(job['steps'][0]['with']['persist-credentials'], 'false')
             self.assertIn('always()', job['steps'][-1]['if'])
             self.assertIn('--cleanup', job['steps'][-1]['run'])
             if filename == 'release.yml':
+                for step in job['steps']:
+                    if step.get('name') in ('Resolve source once', 'Build and publish fixed source once'):
+                        self.assertEqual(step['env']['GITEA_RELEASE_TOKEN'], '${{ secrets.RELEASE_TOKEN }}')
                 inputs = workflow['on']['workflow_dispatch']['inputs']
                 self.assertEqual(set(inputs), {'source_branch', 'source_sha'})
                 self.assertEqual(inputs['source_branch']['default'], 'main')
                 self.assertEqual(inputs['source_sha']['required'], 'false')
             else:
                 self.assertFalse(workflow['on']['workflow_dispatch'])
-        for deleted in ('release.sh', 'sysnc-github.sh', '.forgejo/workflows/sub2api-manual-release.yml'):
+                sync_env = next(step['env'] for step in job['steps'] if step.get('name') == 'Sync verified originals to GitHub and GHCR')
+                self.assertEqual(sync_env['GITEA_TOKEN'], '${{ secrets.RELEASE_TOKEN }}')
+                self.assertEqual(sync_env['GITHUB_TOKEN'], '${{ secrets.MIRROR_TOKEN }}')
+        for deleted in ('release.sh', 'sysnc-github.sh', '.gitea/workflows/sub2api-manual-release.yml'):
             self.assertFalse((ROOT / deleted).exists())
 
 

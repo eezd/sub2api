@@ -21,7 +21,7 @@ class DeliveryCredentialsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, dict(HOME=str(self.root / 'unread-home'), RUNNER_TEMP=str(self.root),
-                          CI_RUN_ID='100', CI_RUN_ATTEMPT='2', FORGEJO_RELEASE_TOKEN='synthetic',
+                          CI_RUN_ID='100', CI_RUN_ATTEMPT='2', GITEA_RELEASE_TOKEN='synthetic',
                           GITHUB_TOKEN='synthetic-github'), clear=True))
 
     def test_missing_secrets_zero_remote_calls(self):
@@ -33,10 +33,10 @@ class DeliveryCredentialsTests(unittest.TestCase):
                         self.fail('credential setup must fail before writes')
                 remote.assert_not_called()
                 self.assertFalse(ci.path_for(role).exists())
-        os.environ.pop('FORGEJO_RELEASE_TOKEN')
-        with patch.object(release.Forgejo, 'request') as remote:
+        os.environ.pop('GITEA_RELEASE_TOKEN')
+        with patch.object(release.Gitea, 'request') as remote:
             with self.assertRaises(ValueError):
-                release.Forgejo(os.environ.get('FORGEJO_RELEASE_TOKEN'))
+                release.Gitea(os.environ.get('GITEA_RELEASE_TOKEN'))
             remote.assert_not_called()
 
     def test_exact_repo_helper_token_free_git_stdin_registry_and_finally(self):
@@ -104,7 +104,7 @@ class ResolveReleaseTests(unittest.TestCase):
     def test_freezes_head_inputs_uuid_control_run_without_reserving_number(self):
         with patch.dict(os.environ, dict(CONTROL_REF='refs/heads/main', CONTROL_SHA='c'*40,
                         CI_RUN_ID='20', CI_RUN_ATTEMPT='3', SOURCE_BRANCH=' main ', SOURCE_SHA=' ',
-                        FORGEJO_RELEASE_TOKEN='synthetic'), clear=True), patch.object(
+                        GITEA_RELEASE_TOKEN='synthetic'), clear=True), patch.object(
                         resolver, 'request', return_value={'commit': {'id': 'a'*40}}) as api:
             row = resolver.resolve()
         self.assertEqual(row['source_branch_head'], 'a'*40)
@@ -151,6 +151,25 @@ class RegistryBoundaryTests(unittest.TestCase):
         self.assertTrue(all('--preserve-digests' in args and '--all' not in args for args in writes))
         self.assertIn('--multi-arch=index-only', writes[-1])
 
+    def test_schema6_publishes_only_amd64_then_index_and_anonymously_reads_both(self):
+        self.leaves.pop('arm64')
+        self.platforms.pop('linux/arm64')
+        self.top = json.dumps({'manifests': [{'platform': {'os': 'linux', 'architecture': 'amd64'},
+                               'digest': self.platforms['linux/amd64']}]}).encode()
+        self.image.update(digest='sha256:' + release.digest(self.top), platforms=self.platforms)
+        writes = []
+        def copy(args, **_kwargs):
+            writes.append(args)
+            target = args[-1].removeprefix('docker://')
+            self.data[target] = self.top if target == self.ref else self.leaves['amd64']
+        with tempfile.TemporaryDirectory() as directory, patch.object(release, 'inspect_registry', side_effect=self.inspect), \
+             patch.object(release.subprocess, 'run', side_effect=copy):
+            release.registry('auth', self.image, Path(directory))
+            release.public_registry('auth', self.image, arch_tags=True)
+        self.assertEqual([args[-1] for args in writes], ['docker://' + self.ref + '-amd64', 'docker://' + self.ref])
+        self.assertIn('--multi-arch=index-only', writes[-1])
+        self.assertFalse(any('arm64' in arg for args in writes for arg in args))
+
     def test_wrong_arm64_raw_bytes_rejected(self):
         self.data[self.ref] = self.top
         self.data[release.IMAGE+'@'+self.platforms['linux/arm64']] = b'wrong ARM64'
@@ -170,6 +189,14 @@ class RegistryBoundaryTests(unittest.TestCase):
 
 
 class LatestBoundaryTests(unittest.TestCase):
+    def test_schema6_known_ancestor_moves_forward_without_legacy_bootstrap(self):
+        old = dict(schema=6, source_branch='main', source_sha='a', image={'digest': 'old'})
+        new = dict(schema=6, source_branch='main', source_sha='b', image={'digest': 'new'})
+        with patch.object(ci, 'delivery_history', side_effect=AssertionError('legacy proof must not be used')):
+            ci.check_alias('old', new, [old, new], lambda a, b: (a, b) == ('a', 'b'))
+            with self.assertRaisesRegex(ValueError, 'Unknown'):
+                ci.check_alias('unknown', new, [old, new], lambda a, b: True, endpoint='legacy')
+
     def setUp(self):
         self.old = dict(version='v2.23.1-custom.9', source_sha='a', source_branch='main', schema=5,
                         image={'digest': 'old'})
@@ -271,7 +298,8 @@ class LegacyAliasBootstrapTests(unittest.TestCase):
         row = dict(self.first, image={'ref': release.IMAGE + ':' + self.first['version'], 'digest': 'new'})
         events = []
         api = MagicMock()
-        with patch.object(release, 'release_history', return_value=({row['version']: (api, row, {})}, set())), \
+        with patch.object(release, 'HISTORY_MODE', 'forgejo-imports'), \
+             patch.object(release, 'release_history', return_value=({row['version']: (api, row, {})}, set())), \
              patch.object(release, 'git', return_value=row['source_sha']), \
              patch.object(release, 'verify', side_effect=lambda *a, **kw: events.append('proof')), \
              patch.object(release, 'public_registry', side_effect=lambda *a, **kw: events.append('public')), \

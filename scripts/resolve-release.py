@@ -36,7 +36,7 @@ def request(path, token):
     from gitea_http import request as http_request
     with http_request(API_URL+path, 'token '+token, headers={'Accept': 'application/json',
                       'User-Agent': 'sub2api-source-resolver'}, timeout=30, limit=1000000) as (status, _, response):
-        require(status == 200, f'Forgejo source lookup failed: HTTP {status}')
+        require(status == 200, f'Gitea source lookup failed: HTTP {status}')
         return json.load(response)
 
 
@@ -47,8 +47,8 @@ def resolve():
     require(SHA.fullmatch(control) and run_id.isdecimal() and int(run_id) > 0, 'Invalid Actions identity')
     inputs = normalize_inputs({'source_branch': os.environ.get('SOURCE_BRANCH', ''),
                                'source_sha': os.environ.get('SOURCE_SHA', '')})
-    token = os.environ.get('FORGEJO_RELEASE_TOKEN')
-    require(token, 'Missing Actions Secret RELEASE_TOKEN / FORGEJO_RELEASE_TOKEN')
+    token = os.environ.get('GITEA_RELEASE_TOKEN')
+    require(token, 'Missing Actions Secret RELEASE_TOKEN / GITEA_RELEASE_TOKEN')
     base = '/repos/'+urllib.parse.quote(OWNER, safe='')+'/'+urllib.parse.quote(REPO, safe='')
     branch = request(base+'/branches/'+urllib.parse.quote(inputs['source_branch'], safe=''), token)
     head = branch['commit']['id']
@@ -65,7 +65,7 @@ def main():
     destination = Path(os.environ['RELEASE_CONTEXT'])
     output = Path(os.environ['GITHUB_OUTPUT'])
     with credentials('release', {'https://git.134333.xyz/eezd/sub2api.git':
-                                 os.environ.get('FORGEJO_RELEASE_TOKEN')}):
+                                 os.environ.get('GITEA_RELEASE_TOKEN')}):
         context = resolve()
     destination.write_text(json.dumps(context, indent=2)+'\n')
     with output.open('a') as stream:

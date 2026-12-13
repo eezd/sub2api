@@ -119,6 +119,21 @@ describe('customer navigation rendered behavior', () => {
     await flushPromises()
     expect(wrapper!.find('[aria-haspopup="dialog"]').exists()).toBe(false)
   })
+  it('groups load balancing and collaboration under smart ops and preserves simple mode', async () => {
+    fixture.auth.isAdmin = true
+    const router = await setup()
+    expect(paths()).not.toContain('/admin/load-balancer')
+    expect(paths()).not.toContain('/admin/collaboration')
+
+    await router.push('/admin/load-balancer')
+    await flushPromises()
+    expect(wrapper!.get('nav a.sidebar-link-active').text()).toBe('负载均衡')
+    expect(wrapper!.get('nav a[href="/admin/collaboration"]').text()).toBe('团队分站')
+    fixture.auth.isSimpleMode = true
+    await flushPromises()
+    expect(paths()).toContain('/admin/load-balancer')
+    expect(paths()).not.toContain('/admin/collaboration')
+  })
   it.each(['admin', 'user', 'observer'].flatMap(role => [false, true].flatMap(backend =>
     [false, true].map(simple => ({ role, backend, simple }))
   )))('keeps permitted personal links for $role (backend=$backend, simple=$simple)', async ({ role, backend, simple }) => {
@@ -172,24 +187,34 @@ describe('customer navigation rendered behavior', () => {
     expect(paths()).toEqual(['/admin/accounts', '/usage'])
     expect(wrapper!.find('[aria-haspopup="dialog"]').exists()).toBe(false)
   })
-  it('renders top-level admin notices in expanded and collapsed modes and persists dismissal', async () => {
+  it('renders top-level and grouped admin notices and persists dismissal across sidebar modes', async () => {
     fixture.auth.isAdmin = true
-    await setup(true)
+    const router = await setup(true)
+    await router.push('/admin/load-balancer')
+    await flushPromises()
     const entries = ['/admin/load-balancer', '/admin/media-generation', '/admin/collaboration']
     for (const path of entries) {
       expect(wrapper!.get(`a[href="${path}"]`).element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
     }
-    fixture.app.sidebarCollapsed = true
-    await flushPromises()
     const loadBalancer = wrapper!.get('a[href="/admin/load-balancer"]').element.parentElement!
     const badge = loadBalancer.querySelector<HTMLButtonElement>('[data-testid="new-feature-badge"]')!
-    expect(badge).not.toBeNull()
     badge.click()
     await flushPromises()
     expect(loadBalancer.querySelector('[data-testid="new-feature-badge"]')).toBeNull()
     expect(JSON.parse(localStorage.getItem('sub2api:new-feature-notices:v1:1177')!)).toContain(NEW_FEATURE_NOTICES.loadBalancer)
+    fixture.app.sidebarCollapsed = true
+    await flushPromises()
+    expect(wrapper!.find('a[href="/admin/load-balancer"]').exists()).toBe(false)
+    expect(wrapper!.get('a[href="/admin/media-generation"]').element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
+    await wrapper!.get('button[title="展开"]').trigger('click')
+    await flushPromises()
+    expect(fixture.app.sidebarCollapsed).toBe(false)
+    expect(wrapper!.get('a[href="/admin/load-balancer"]').element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).toBeNull()
+    expect(wrapper!.get('a[href="/admin/collaboration"]').element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
     wrapper!.unmount()
-    await setup(true)
+    const remountedRouter = await setup(true)
+    await remountedRouter.push('/admin/load-balancer')
+    await flushPromises()
     expect(wrapper!.get('a[href="/admin/load-balancer"]').element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).toBeNull()
     expect(wrapper!.get('a[href="/admin/collaboration"]').element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
   })

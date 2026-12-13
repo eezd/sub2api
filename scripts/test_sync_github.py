@@ -17,7 +17,7 @@ SOURCE = (ROOT / 'scripts/sync-github.py').read_text()
 
 
 class SyncUserAgentTests(unittest.TestCase):
-    def test_forgejo_helper_receives_fixed_user_agent_and_separate_authorization(self):
+    def test_gitea_helper_receives_fixed_user_agent_and_separate_authorization(self):
         module = {'__name__': 'sync_fixture'}
         with (patch.object(sys, 'argv', ['sync', str(ROOT)]), patch.object(sys, 'path', sys.path[:]),
               tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HOME': home}, clear=True)):
@@ -29,14 +29,14 @@ class SyncUserAgentTests(unittest.TestCase):
             calls.append((url, auth, kwargs))
             yield 200, {}, io.BytesIO(b'{"ok": true}')
 
-        with patch.dict(module, forgejo_request=reply):
-            api = module['API'](module['FORGEJO_API'], 'token synthetic-forgejo')
+        with patch.dict(module, gitea_request=reply):
+            api = module['API'](module['GITEA_API'], 'token synthetic-gitea')
             self.assertEqual(api.json('/user', 'fixture'), {'ok': True})
         self.assertEqual(len(calls), 1)
         url, auth, options = calls[0]
         self.assertTrue(url.endswith('/user'))
-        self.assertEqual(auth, 'token synthetic-forgejo')
-        self.assertEqual(options['headers']['User-Agent'], 'forgejo-init-manual-sync')
+        self.assertEqual(auth, 'token synthetic-gitea')
+        self.assertEqual(options['headers']['User-Agent'], 'gitea-init-manual-sync')
         self.assertNotIn('Authorization', options['headers'])
 
 
@@ -51,13 +51,31 @@ class SyncFixture(unittest.TestCase):
         self.enterContext(patch.object(sys, 'path', sys.path[:]))
         self.module = {'__name__': 'sync_fixture'}
         exec(compile(SOURCE, 'scripts/sync-github.py', 'exec'), self.module)
-        self.history = {'schema': 1, 'repositories': {'forgejo': self.module['FORGEJO_GIT'],
+        self.history = {'schema': 1, 'repositories': {'forgejo': self.module['GITEA_GIT'],
                         'github': self.module['GITHUB_GIT']}, 'archives': [],
                         'latest_transition': {'after_commit': 'a' * 40, 'aliases': {}}}
         self.module['delivery_history'] = lambda: self.history
+        self.module['HISTORY_MODE'] = 'forgejo-imports'
 
 
 class StandaloneSyncTests(SyncFixture):
+    def test_new_gitea_mode_does_not_require_legacy_releases_or_read_legacy_assets(self):
+        self.history['archives'] = [{'tag': 'v2.0.0-custom.1'}]
+        self.module['HISTORY_MODE'] = 'gitea'
+        source, target = MagicMock(), MagicMock()
+        result = self.module['verify_archives'](source, target, MagicMock(), {}, {}, {})
+        self.assertEqual(result, {})
+        source.assert_not_called()
+        self.assertEqual(source.mock_calls, [])
+        self.assertEqual(target.mock_calls, [])
+
+    def test_new_gitea_mode_rejects_imported_release_instead_of_skipping_proof(self):
+        self.history['archives'] = [{'tag': 'v2.0.0-custom.1'}]
+        self.module['HISTORY_MODE'] = 'gitea'
+        with self.assertRaisesRegex(RuntimeError, 'explicitly verify forgejo-imports'):
+            self.module['verify_archives'](MagicMock(), MagicMock(), MagicMock(), {},
+                                           {'v2.0.0-custom.1': {}}, {})
+
     def test_imports_only_standard_library_modules(self):
         import ast
         tree = ast.parse(SOURCE)
@@ -92,7 +110,7 @@ class StandaloneSyncTests(SyncFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(other.exists())
 
-    def test_long_release_body_is_bounded_at_markdown_boundary_and_links_full_forgejo_notes(self):
+    def test_long_release_body_is_bounded_at_markdown_boundary_and_links_full_gitea_notes(self):
         original = ('## Release notes\n\n' + ''.join(f'- Change {i:06d}: details.\n' for i in range(12_000)))
         self.assertGreater(len(original), self.module['GITHUB_RELEASE_BODY_LIMIT'])
         tag = 'v2.27.1-custom.1'
@@ -100,13 +118,13 @@ class StandaloneSyncTests(SyncFixture):
         self.assertLessEqual(len(rendered), self.module['GITHUB_RELEASE_BODY_SAFE_LIMIT'])
         self.assertTrue(rendered.startswith('## Release notes\n\n- Change 000000: details.\n'))
         marker = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
-                  'The complete original notes are available on [Forgejo]('
+                  'The complete original notes are available on [Gitea]('
                   f'https://git.134333.xyz/eezd/sub2api/releases/tag/{tag}).\n')
         self.assertTrue(rendered.endswith(marker))
         prefix = rendered[:-len(marker)]
         self.assertTrue(prefix.endswith('details.'))
         self.assertNotIn('Change 011999', rendered)
-        self.assertEqual(original.count('\n'), 12_002)  # caller-owned Forgejo body is unchanged
+        self.assertEqual(original.count('\n'), 12_002)  # caller-owned Gitea body is unchanged
 
         version = self.module['Version'].__new__(self.module['Version'])
         version.tag = tag
@@ -130,21 +148,21 @@ class StandaloneSyncTests(SyncFixture):
 
     def test_scoped_credentials_anonymous_login_and_finally_cleanup(self):
         os.environ.update(RUNNER_TEMP=str(self.directory), CI_RUN_ID='100', CI_RUN_ATTEMPT='2',
-                          FORGEJO_TOKEN='synthetic-forgejo', GITHUB_TOKEN='synthetic-github')
+                          GITEA_TOKEN='synthetic-gitea', GITHUB_TOKEN='synthetic-github')
         other = self.directory / 'sub2api-sync-101-2'
         other.mkdir()
         before = dict(os.environ)
         path = self.module['path_for']('sync')
-        tokens = {self.module['FORGEJO_GIT']: 'synthetic-forgejo',
+        tokens = {self.module['GITEA_GIT']: 'synthetic-gitea',
                   self.module['GITHUB_GIT']: 'synthetic-github'}
         with self.assertRaisesRegex(RuntimeError, 'synthetic cancellation'):
             with self.module['credentials']('sync', tokens) as auth:
                 self.assertEqual(path.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((path / 'credentials.json').stat().st_mode & 0o777, 0o600)
                 self.assertEqual(Path(auth).stat().st_mode & 0o777, 0o600)
-                for url, expected in ((self.module['FORGEJO_GIT'], True), (self.module['GITHUB_GIT'], True),
+                for url, expected in ((self.module['GITEA_GIT'], True), (self.module['GITHUB_GIT'], True),
                                       ('https://git.134333.xyz/eezd/other.git', False),
-                                      (self.module['FORGEJO_GIT'] + '/child', False)):
+                                      (self.module['GITEA_GIT'] + '/child', False)):
                     result = subprocess.run(['git', 'credential', 'fill'], input='url='+url+'\n\n',
                         text=True, capture_output=True, env=self.module['child_env']())
                     self.assertEqual(result.returncode == 0, expected)
@@ -172,19 +190,19 @@ class StandaloneSyncTests(SyncFixture):
             self.module['cleanup_auth']('sync')
         self.assertTrue(other.exists())
 
-    def test_embedded_forgejo_transport_keeps_token_on_stdin_and_never_replays(self):
-        token = 'synthetic-forgejo'
-        os.environ['FORGEJO_TOKEN'] = token
+    def test_embedded_gitea_transport_keeps_token_on_stdin_and_never_replays(self):
+        token = 'synthetic-gitea'
+        os.environ['GITEA_TOKEN'] = token
         def reply(args, **kwargs):
             Path(args[args.index('--dump-header') + 1]).write_bytes(b'HTTP/2 403 Forbidden\r\n\r\n')
             kwargs['stdout'].write(b'denied')
             self.assertNotIn(token, ' '.join(args))
             self.assertNotIn('--location', args)
-            self.assertIn(b'Authorization: token synthetic-forgejo', kwargs['input'])
-            self.assertNotIn('FORGEJO_TOKEN', kwargs['env'])
+            self.assertIn(b'Authorization: token synthetic-gitea', kwargs['input'])
+            self.assertNotIn('GITEA_TOKEN', kwargs['env'])
             return MagicMock(returncode=0)
         with patch.object(subprocess, 'run', side_effect=reply) as process:
-            api = self.module['API'](self.module['FORGEJO_API'], 'token ' + token)
+            api = self.module['API'](self.module['GITEA_API'], 'token ' + token)
             with self.assertRaisesRegex(RuntimeError, 'HTTP 403'):
                 api.json('/user', 'fixture')
         self.assertEqual(process.call_count, 1)
@@ -200,7 +218,7 @@ class SyncGitAuthTests(SyncFixture):
         self.git('-C', str(self.project), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
                  'commit', '--allow-empty', '-m', 'fixture')
         self.git('-C', str(self.project), 'push', str(self.source), 'HEAD:refs/heads/main')
-        self.module.update(FORGEJO_GIT=str(self.source), GITHUB_GIT=str(self.source), BRANCHES=['main'])
+        self.module.update(GITEA_GIT=str(self.source), GITHUB_GIT=str(self.source), BRANCHES=['main'])
 
     def git(self, *args, input=None):
         return subprocess.run(['git', *args], input=input, capture_output=True, text=True, check=True).stdout
@@ -222,6 +240,12 @@ class SyncGitAuthTests(SyncFixture):
 
 
 class SyncCustomVersionTests(SyncFixture):
+    def test_schema6_copies_only_linux_amd64_package_and_single_platform_oci(self):
+        self.validate_custom_version(6)
+
+    def test_schema4_keeps_six_package_contract(self):
+        self.validate_custom_version(4)
+
     def test_new_custom_version_validates_and_copies_six_packages_and_oci(self):
         self.validate_custom_version(5)
 
@@ -239,16 +263,16 @@ class SyncCustomVersionTests(SyncFixture):
         tag = 'v2.22.0-custom.20'
         body = body if body is not None else '## Synthetic\n\n- Release\n'
         sha = 'a' * 40
-        packages = {name: ('synthetic-package-' + name).encode() for name in self.module['package_names'](tag)}
+        packages = {name: ('synthetic-package-' + name).encode() for name in self.module['package_names'](tag, schema)}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in packages.items()}
         sums = ''.join(f'{value}  {name}\n' for name, value in sorted(hashes.items())).encode()
-        image = dict(ref=self.module['FORGEJO_IMAGE'] + ':' + tag, digest='sha256:' + 'c' * 64,
+        image = dict(ref=self.module['GITEA_IMAGE'] + ':' + tag, digest='sha256:' + 'c' * 64,
                      platforms={platform: 'sha256:' + value * 64
-                                for platform, value in zip(self.module['PLATFORMS'], ('d', 'e'))})
+                                for platform, value in zip(('linux/amd64',) if schema == 6 else self.module['PLATFORMS'], ('d', 'e'))})
         metadata = dict(version=tag, source_sha=sha, source_branch='main', image=image,
                         packages=[dict(name=name, sha256=value) for name, value in hashes.items()])
-        if schema == 5:
-            metadata.update(schema=5, source_branch_head=sha, control_sha='b' * 40,
+        if schema in (5, 6):
+            metadata.update(schema=schema, source_branch_head=sha, control_sha='b' * 40,
                             release_inputs={'source_branch': 'main', 'source_sha': ''},
                             release_request_id='12345678-1234-1234-1234-123456789abc', release_run_id='1-1')
         build = json.dumps(metadata).encode()
@@ -265,7 +289,7 @@ class SyncCustomVersionTests(SyncFixture):
                 path.write_bytes(content)
             return hashlib.sha256(content).hexdigest()
 
-        source.forgejo_asset.side_effect = asset
+        source.gitea_asset.side_effect = asset
         target.github_asset.side_effect = asset
         target.upload.side_effect = lambda _release, name, _path: {'name': name}
         response = dict(entry, id=1, body=self.module['github_release_body'](body, tag).replace('\n', '\r\n'))
@@ -283,7 +307,7 @@ class SyncCustomVersionTests(SyncFixture):
             target.json.assert_not_called()  # do not rewrite the published body or status
             process.assert_not_called()  # the already verified image is not copied again
         else:
-            self.assertEqual(target.upload.call_count, 8)  # six packages + sums + build; no Forgejo-only marker
+            self.assertEqual(target.upload.call_count, 3 if schema == 6 else 8)  # no internal marker
             create_payload = next(call.kwargs['payload'] for call in target.json.call_args_list
                                   if call.kwargs.get('method') == 'POST')
             self.assertEqual(create_payload['body'], version.target_body)
@@ -349,7 +373,7 @@ class SyncCustomVersionTests(SyncFixture):
         self.assertIn('缺少适用完成证据', output.getvalue())
         self.assertIn('跳过尚无验收 Release', output.getvalue())
         version.assert_not_called()
-        source.forgejo_asset.assert_not_called()
+        source.gitea_asset.assert_not_called()
         snapshot.git.assert_not_called()
         self.assertEqual(snapshot.changes.call_args.args[0], snapshot.heads)
 
@@ -379,11 +403,11 @@ class SyncWebBoundaryTests(SyncFixture):
         self.assertTrue(version.target['draft'])
         target.json.assert_not_called()
 
-    def test_latest_uses_index_only_forgejo_all_ghcr_and_both_public_checks(self):
+    def test_latest_uses_index_only_gitea_all_ghcr_and_both_public_checks(self):
         old_raw, new_raw = b'old-index', b'new-index'
         def record(sha, version, raw, branch='main'):
             return dict(source_sha=sha, version=version, source_branch=branch, schema=5,
-                        image=dict(ref=self.module['FORGEJO_IMAGE']+':'+version,
+                        image=dict(ref=self.module['GITEA_IMAGE']+':'+version,
                                    digest='sha256:'+hashlib.sha256(raw).hexdigest()))
         old = record('a', 'v2.23.1-custom.1', old_raw)
         new = record('b', 'v2.23.1-custom.2', new_raw)
@@ -428,7 +452,7 @@ class SyncWebBoundaryTests(SyncFixture):
     def latest_record(self, sha, number, raw):
         version = 'v2.23.1-custom.'+str(number)
         return dict(schema=5, source_branch='main', source_sha=sha, version=version,
-                    image=dict(ref=self.module['FORGEJO_IMAGE']+':'+version,
+                    image=dict(ref=self.module['GITEA_IMAGE']+':'+version,
                                digest='sha256:'+hashlib.sha256(raw).hexdigest()))
 
     def assert_no_sync_writes(self, source, target, snapshot, versions, process):
@@ -446,7 +470,7 @@ class SyncWebBoundaryTests(SyncFixture):
 
     def test_sync_entry_unknown_alias_on_either_registry_stops_before_every_target_write(self):
         record = self.latest_record('head', 1, b'known')
-        for aliases in ([b'unknown-forgejo', None], [None, b'unknown-ghcr']):
+        for aliases in ([b'unknown-gitea', None], [None, b'unknown-ghcr']):
             with self.subTest(aliases=aliases):
                 source, target, snapshot, versions, constructor = self.sync_entry_fixture([record])
                 snapshot.ancestor.side_effect = lambda a, b: a == b
@@ -492,7 +516,7 @@ class SyncWebBoundaryTests(SyncFixture):
 
     def bootstrap_history(self, raw):
         return {**self.history, 'latest_transition': {'after_commit': 'a' * 40, 'aliases': {
-            self.module['FORGEJO_IMAGE'] + ':latest': 'sha256:' + hashlib.sha256(raw).hexdigest(),
+            self.module['GITEA_IMAGE'] + ':latest': 'sha256:' + hashlib.sha256(raw).hexdigest(),
             'ghcr.io/eezd/sub2api:latest': 'sha256:' + hashlib.sha256(raw).hexdigest()}}}
 
     def test_sync_entry_bootstraps_both_frozen_endpoints_then_rechecks_before_copy(self):
@@ -512,7 +536,7 @@ class SyncWebBoundaryTests(SyncFixture):
         self.assertEqual(manifests.call_count, 4)
         self.assertEqual(process.call_count, 2)
         self.assertEqual([call.args[0] for call in manifests.call_args_list],
-                         [self.module['FORGEJO_IMAGE'] + ':latest', 'ghcr.io/eezd/sub2api:latest'] * 2)
+                         [self.module['GITEA_IMAGE'] + ':latest', 'ghcr.io/eezd/sub2api:latest'] * 2)
         self.assertEqual(events, ['inspect', 'inspect', 'complete', 'inspect', 'inspect', 'copy', 'copy'])
         self.assertIn('--multi-arch=index-only', process.call_args_list[0].args[0])
         self.assertIn('--all', process.call_args_list[1].args[0])
@@ -568,7 +592,7 @@ class SyncWebBoundaryTests(SyncFixture):
                     data = payloads[asset['name']]
                     path.write_bytes(data)
                     return hashlib.sha256(data).hexdigest()
-                source.forgejo_asset.side_effect = download
+                source.gitea_asset.side_effect = download
                 process = MagicMock()
                 with patch.dict(self.module, delivery_history=lambda: self.bootstrap_history(raw)), \
                      patch.dict(self.module, Snapshot=MagicMock(return_value=snapshot), Version=constructor,
@@ -578,18 +602,18 @@ class SyncWebBoundaryTests(SyncFixture):
                         self.module['sync'](self.directory, source, target)
                         versions[0].sync.assert_called_once_with(target)
                         self.assertEqual(process.call_count, 2)
-                        self.assertEqual(source.forgejo_asset.call_count, 4)  # preflight and write-time recheck
+                        self.assertEqual(source.gitea_asset.call_count, 4)  # preflight and write-time recheck
                     else:
                         with self.assertRaises((ValueError, RuntimeError)):
                             self.module['sync'](self.directory, source, target)
                         self.assert_no_sync_writes(source, target, snapshot, versions, process)
                 constructor.assert_called_once()  # skipped proof never becomes a synchronizable Version
-                self.assertEqual({call.args[0]['name'] for call in source.forgejo_asset.call_args_list}, set(payloads))
+                self.assertEqual({call.args[0]['name'] for call in source.gitea_asset.call_args_list}, set(payloads))
                 self.assertEqual(list(self.directory.iterdir()), [])  # temporary metadata only
 
     def test_sync_entry_all_alias_states_check_skipped_main_forks_before_writes(self):
         for alias in ('known-ancestor', 'selected', 'missing'):
-            for schema in (None, 4, 5):
+            for schema in (None, 4, 5, 6):
                 with self.subTest(alias=alias, schema=schema):
                     old_raw, selected_raw = b'known-old', b'selected'
                     rows = [self.latest_record('a' * 40, 1, old_raw),
@@ -701,7 +725,7 @@ class SyncArchiveTests(SyncFixture):
         self.source.json.side_effect = lambda path, *a, **kw: (
             {'permissions': {'push': True}} if path == '' else self.source_assets)
         self.source.pages.side_effect = lambda path, *a, **kw: self.source_releases if path == '/releases' else (_ for _ in ()).throw(
-            AssertionError('Forgejo attachments are not paginated'))
+            AssertionError('Gitea attachments are not paginated'))
         self.target.pages.side_effect = lambda path, *a, **kw: self.target_releases if path == '/releases' else self.target_assets
         self.snapshot.heads = {'refs/heads/main': 'head'}
         self.snapshot.refs = self.snapshot.heads | {self.ref: self.archive['tag_object']}
@@ -718,7 +742,7 @@ class SyncArchiveTests(SyncFixture):
         def opened(url, *args, **kwargs):
             yield io.BytesIO(self.contents[url])
         self.source.open.side_effect = opened
-        self.source.forgejo_asset.side_effect = lambda asset, path: self.module['API'].download(
+        self.source.gitea_asset.side_effect = lambda asset, path: self.module['API'].download(
             self.source, asset['name'], path, 'synthetic stream')
 
     def run_sync(self):
@@ -740,18 +764,18 @@ class SyncArchiveTests(SyncFixture):
         self.assertIn('1 个版本 / 8 个附件', output)
         self.assertIn('不作为新完成证明', output)
         self.assertIn('已验收 0 个正式版本', output)
-        self.assertEqual(self.source.forgejo_asset.call_count, 8)
-        self.assertTrue(all(call.args[1] is None for call in self.source.forgejo_asset.call_args_list))
+        self.assertEqual(self.source.gitea_asset.call_count, 8)
+        self.assertTrue(all(call.args[1] is None for call in self.source.gitea_asset.call_args_list))
         self.target.github_asset.assert_not_called()  # GitHub API digest is the frozen authority.
         self.assertEqual(list(self.directory.iterdir()), [])
         self.assert_no_target_writes()
 
-    def test_forgejo_unpaginated_assets_are_requested_once(self):
-        self.source.root = 'https://forgejo.invalid/api/repos/project'
+    def test_gitea_unpaginated_assets_are_requested_once(self):
+        self.source.root = 'https://gitea.invalid/api/repos/project'
         @contextmanager
         def opened(url, *args, **kwargs):
             if url.startswith(self.source.root + '/releases/1/assets'):
-                # Real Forgejo 17 ignores page/limit and repeats this list on every page.
+                # Real Gitea 17 ignores page/limit and repeats this list on every page.
                 data = json.dumps(self.source_assets).encode()
             elif url == self.source.root:
                 data = json.dumps({'permissions': {'push': True}}).encode()

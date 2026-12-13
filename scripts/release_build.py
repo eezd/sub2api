@@ -4,6 +4,7 @@ from delivery_ci import child_env
 from contextlib import ExitStack
 import os
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -15,9 +16,12 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PLATFORMS = tuple(f'{system}/{arch}' for system in ('linux', 'darwin', 'windows') for arch in ('amd64', 'arm64'))
+PLATFORMS = ('linux/amd64',)
+LEGACY_PLATFORMS = tuple(f'{system}/{arch}' for system in ('linux', 'darwin', 'windows') for arch in ('amd64', 'arm64'))
 IMAGE = 'git.134333.xyz/eezd/sub2api'
 LIMIT = 90_000_000
+# Bare binaries are not uploaded; allow bounded headroom above the measured 182,673,568 bytes.
+BINARY_LIMIT = 256_000_000
 TEST_DOCKER_IMAGE = 'docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c'
 
 
@@ -26,9 +30,9 @@ def run(*args, **kwargs):
     return subprocess.check_output(args, text=True, **kwargs).strip()
 
 
-def names(version):
+def names(version, schema=None):
     return [f'sub2api_{version}_{target.replace("/", "_")}' + ('.zip' if target.startswith('windows/') else '.tar.gz')
-            for target in PLATFORMS]
+            for target in (PLATFORMS if schema == 6 else LEGACY_PLATFORMS)]
 
 
 def sha(path):
@@ -36,7 +40,40 @@ def sha(path):
         return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
-def oci_image(path, version):
+def ensure_amd64_index(path):
+    """Single-platform Buildx output may be a manifest; publish an index in either case."""
+    with tarfile.open(path) as archive:
+        index = json.load(archive.extractfile('index.json'))
+        if len(index['manifests']) != 1:
+            raise ValueError('Expected one version in the OCI archive')
+        descriptor = index['manifests'][0]
+        manifest = json.load(archive.extractfile('blobs/' + descriptor['digest'].replace(':', '/')))
+        if 'manifests' in manifest:
+            return  # oci_image performs the strict platform and blob checks.
+        config = json.load(archive.extractfile('blobs/' + manifest['config']['digest'].replace(':', '/')))
+        if (config['os'], config['architecture']) != ('linux', 'amd64'):
+            raise ValueError('Expected native linux/amd64 OCI image')
+        child = {key: descriptor[key] for key in ('mediaType', 'digest', 'size')}
+        child['platform'] = {'os': 'linux', 'architecture': 'amd64'}
+        content = json.dumps({'schemaVersion': 2, 'mediaType': 'application/vnd.oci.image.index.v1+json',
+                              'manifests': [child]}, sort_keys=True, separators=(',', ':')).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        index['manifests'] = [dict(descriptor, mediaType='application/vnd.oci.image.index.v1+json',
+                                    digest='sha256:' + digest, size=len(content))]
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix='.oci') as temporary:
+            with tarfile.open(fileobj=temporary, mode='w') as target:
+                for entry in archive:
+                    if entry.name != 'index.json':
+                        target.addfile(entry, archive.extractfile(entry) if entry.isfile() else None)
+                for name, data in (('index.json', json.dumps(index).encode()), ('blobs/sha256/' + digest, content)):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    target.addfile(entry, io.BytesIO(data))
+            temporary.flush()
+            shutil.copyfile(temporary.name, path)
+
+
+def oci_image(path, version, schema=6):
     with tarfile.open(path) as archive:
         index = json.load(archive.extractfile('index.json'))
         if len(index['manifests']) != 1:
@@ -44,8 +81,9 @@ def oci_image(path, version):
         top = index['manifests'][0]['digest']
         manifest = json.load(archive.extractfile('blobs/' + top.replace(':', '/')))
         platforms = {f'{m["platform"]["os"]}/{m["platform"]["architecture"]}': m['digest'] for m in manifest['manifests']}
-        if len(manifest['manifests']) != 2 or set(platforms) != {'linux/amd64', 'linux/arm64'}:
-            raise ValueError('Expected exactly two Linux OCI platforms')
+        expected = {'linux/amd64'} if schema == 6 else {'linux/amd64', 'linux/arm64'}
+        if len(manifest['manifests']) != len(expected) or set(platforms) != expected:
+            raise ValueError('OCI platforms differ from the build schema')
         for descriptor in manifest['manifests']:
             digest = descriptor['digest']
             if not re.fullmatch(r'sha256:[0-9a-f]{64}', digest):
@@ -182,7 +220,7 @@ def build(output, record, run_id):
                 while chunk := log.read(8192):
                     print('Candidate log chunk:', repr(chunk), flush=True)
             raise RuntimeError('Isolated source checks or build failed')
-        for name in names(version):
+        for name in names(version, 6):
             copy_artifact(container, name, output / name)
 
         context = scratch / 'image'
@@ -201,9 +239,9 @@ def build(output, record, run_id):
         if content.count(instruction) != 1:
             raise ValueError('Trusted image packaging contract changed')
         dockerfile.write_text(content.replace(instruction, 'ARG TARGETARCH\nCOPY --chmod=0755 sub2api-linux-${TARGETARCH} /app/sub2api'))
-        for arch in ('amd64', 'arm64'):
+        for arch in ('amd64',):
             name = 'sub2api-linux-' + arch
-            copy_artifact(container, name, context / name, 180_000_000)
+            copy_artifact(container, name, context / name, BINARY_LIMIT)
             package_name = f'sub2api_{version}_linux_{arch}'
             with tarfile.open(output / (package_name + '.tar.gz')) as package:
                 binary = package.getmember(package_name + '/sub2api')
@@ -215,15 +253,16 @@ def build(output, record, run_id):
         run('docker', 'context', 'create', docker_context)
         stack.callback(cleanup, 'docker', 'buildx', 'rm', builder)
         run('docker', 'buildx', 'create', '--name', builder, '--driver', 'docker-container', docker_context)
-        subprocess.run(['docker', 'buildx', 'build', '--builder', builder, '--platform', 'linux/amd64,linux/arm64',
+        subprocess.run(['docker', 'buildx', 'build', '--builder', builder, '--platform', 'linux/amd64',
                         '--provenance=false', '--sbom=false', '--file', str(dockerfile), '--tag', f'{IMAGE}:{version}',
-                        '--output', f'type=oci,dest={output / "image.oci"}', str(context)], check=True, env=child_env())
+                        '--output', f'type=oci,oci-mediatypes=true,dest={output / "image.oci"}', str(context)], check=True, env=child_env())
+        ensure_amd64_index(output / 'image.oci')
         image = oci_image(output / 'image.oci', version)
         verify_runtime_image(output / 'image.oci', scratch, prefix, version, commit)
-        packages = [{'name': name, 'sha256': sha(output / name)} for name in names(version)]
+        packages = [{'name': name, 'sha256': sha(output / name)} for name in names(version, 6)]
         (output / 'SHA256SUMS').write_text(''.join(f'{item["sha256"]}  {item["name"]}\n' for item in packages))
         metadata = {key: record[key] for key in ('version', 'source_sha', 'source_branch', 'previous_tag', 'built_at')}
-        if record.get('schema') == 5:
+        if record.get('schema') == 6:
             metadata.update({key: record[key] for key in ('schema', 'source_branch_head', 'release_inputs',
                              'control_sha', 'release_run_id', 'release_request_id')})
         metadata.update(packages=packages, image=image, verification={

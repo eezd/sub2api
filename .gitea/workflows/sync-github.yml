@@ -12,19 +12,19 @@ concurrency:
 
 jobs:
   sync:
-    if: ${{ forgejo.ref == 'refs/heads/main' }}
+    if: ${{ gitea.ref == 'refs/heads/main' }}
     runs-on: docker
     container:
       image: node:24-trixie
     env:
-      CONTROL_REF: ${{ forgejo.ref }}
-      CI_RUN_ID: ${{ forgejo.run_id }}
-      CI_RUN_ATTEMPT: ${{ forgejo.run_attempt }}
+      CONTROL_REF: ${{ gitea.ref }}
+      CI_RUN_ID: ${{ gitea.run_id }}
+      CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
     steps:
       - name: Check out trusted control code
         uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ forgejo.sha }}
+          ref: ${{ gitea.sha }}
           persist-credentials: false
       - name: Install sync tools
         run: |
@@ -37,7 +37,7 @@ jobs:
       - name: Sync verified originals to GitHub and GHCR
         env:
           RUNNER_TEMP: ${{ runner.temp }}
-          FORGEJO_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.MIRROR_TOKEN }}
         run: python3 scripts/sync-github.py
       - name: Remove this run's authentication files

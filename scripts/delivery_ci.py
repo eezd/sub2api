@@ -148,7 +148,7 @@ def delivery_history():
 def check_alias(raw, selected, records, ancestor, *, endpoint=None):
     if raw is None or raw == selected['image']['digest']:
         return
-    known = [row for row in records if row.get('schema') == 5 and
+    known = [row for row in records if row.get('schema') in (5, 6) and
              row['source_branch'] == 'main' and row['image']['digest'] == raw]
     if known and all(ancestor(row['source_sha'], selected['source_sha']) for row in known):
         return
@@ -170,7 +170,7 @@ def validate_provenance(value):
     import uuid
     inputs = value['release_inputs']
     sha = re.compile(r'[0-9a-f]{40}')
-    if not (value.get('schema') == 5 and isinstance(inputs, dict) and
+    if not (value.get('schema') in (5, 6) and isinstance(inputs, dict) and
             set(inputs) == {'source_branch', 'source_sha'} and
             all(isinstance(v, str) and v == v.strip() for v in inputs.values()) and
             inputs['source_branch'] == value['source_branch'] and inputs['source_branch'] and
@@ -180,4 +180,4 @@ def validate_provenance(value):
             str(uuid.UUID(value['release_request_id'])) == value['release_request_id'] and
             (inputs['source_sha'] == value['source_sha'] if inputs['source_sha'] else
              value['source_sha'] == value['source_branch_head'])):
-        raise ValueError('Invalid schema5 build provenance')
+        raise ValueError('Invalid schema5/6 build provenance')
