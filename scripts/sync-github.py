@@ -199,6 +199,10 @@ def delivery_history():
     return value
 
 
+class LatestConflict(ValueError):
+    """Only fixed, non-sensitive diagnostics may reach the job log."""
+
+
 def check_alias(raw, selected, records, ancestor, *, endpoint=None):
     if raw is None or raw == selected['image']['digest']:
         return
@@ -217,7 +221,19 @@ def check_alias(raw, selected, records, ancestor, *, endpoint=None):
                 first_main[0] == selected and
                 newest_main(records, selected['source_sha'], ancestor) == selected):
             return
-    raise ValueError('Unknown or divergent latest alias; refusing rollback/adoption')
+    # GHCR v2.27.1-custom.1: verified against its annotated tag and GitHub build.json.
+    # This bridge is valid only for the first Gitea sync, never for another release.
+    if (HISTORY_MODE == 'gitea' and endpoint == 'ghcr.io/eezd/sub2api:latest' and
+            raw == 'sha256:f092a0cac28af4bfba083fcc29d0093abe5aa1b7d44686039580a234146324ae' and
+            selected.get('schema') == 6 and selected['source_branch'] == 'main' and
+            selected['version'] == 'v2.29.2-custom.2' and
+            selected['source_sha'] == '9035175a10d489e90e413ee5383cdf078eea8d8e' and
+            selected['image']['digest'] == 'sha256:b5ef0d919b703c648665892ec3e47f60a84d25d783ce07f382410a73555e6b7c' and
+            selected in records and ancestor('fc6f935dbf3eb08b8053712fbd2d2c39f4785292', selected['source_sha'])):
+        print('已核实 GHCR latest 历史迁移条件：v2.27.1-custom.1 → v2.29.2-custom.2', flush=True)
+        return
+    registry = 'GHCR' if endpoint == 'ghcr.io/eezd/sub2api:latest' else 'Gitea Registry'
+    raise LatestConflict(f'Unknown or divergent latest alias: {registry}，拒绝覆盖未证明归属的镜像')
 
 
 def validate_provenance(value):
@@ -740,7 +756,7 @@ class Version:
             run(['skopeo', 'copy', '--all', '--preserve-digests', '--authfile', self.authfile,
                  'docker://' + self.source_image, 'docker://' + self.target_image], '复制 GHCR 镜像')
             verify_image(self.target_image, self.image, self.authfile)
-            print(f'{self.tag}：已验证 GHCR 多架构镜像', flush=True)
+            print(f'{self.tag}：已验证 GHCR 镜像索引及平台摘要', flush=True)
         public_image(self.target_image, self.image, self.authfile)
         if release['draft']:
             published = target.json(self.target_path, '发布 GitHub 草稿', method='PATCH',
@@ -904,7 +920,7 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         print('同步中断；已写入的内容保留，核查后重跑以补齐缺口', file=sys.stderr)
         sys.exit(130)
-    except RuntimeError as exc:
+    except (RuntimeError, LatestConflict) as exc:
         print(f'同步失败：{exc}；已完成阶段见前文，核查后重跑', file=sys.stderr)
         sys.exit(1)
     except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError, IndexError):

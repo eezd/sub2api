@@ -59,6 +59,28 @@ class SyncFixture(unittest.TestCase):
 
 
 class StandaloneSyncTests(SyncFixture):
+    def test_ghcr_transition_requires_exact_main_source_and_digest(self):
+        self.module['HISTORY_MODE'] = 'gitea'
+        check = self.module['check_alias']
+        endpoint = 'ghcr.io/eezd/sub2api:latest'
+        old = 'sha256:f092a0cac28af4bfba083fcc29d0093abe5aa1b7d44686039580a234146324ae'
+        row = dict(schema=6, source_branch='main', version='v2.29.2-custom.2',
+                   source_sha='9035175a10d489e90e413ee5383cdf078eea8d8e',
+                   image={'digest': 'sha256:b5ef0d919b703c648665892ec3e47f60a84d25d783ce07f382410a73555e6b7c'})
+        ancestor = MagicMock(return_value=True)
+        with redirect_stdout(io.StringIO()):
+            check(old, row, [row], ancestor, endpoint=endpoint)
+        ancestor.assert_called_once_with('fc6f935dbf3eb08b8053712fbd2d2c39f4785292', row['source_sha'])
+        for change in [dict(schema=5), dict(source_branch='dev'), dict(version='v2.29.2-custom.3'),
+                       dict(source_sha='a' * 40), dict(image={'digest': 'different'})]:
+            changed = dict(row, **change)
+            with self.assertRaisesRegex(self.module['LatestConflict'], 'GHCR'):
+                check(old, changed, [changed], ancestor, endpoint=endpoint)
+        for ref, raw, related in [(self.module['GITEA_IMAGE'] + ':latest', old, True),
+                                  (endpoint, 'unknown', True), (endpoint, old, False)]:
+            with self.assertRaises(self.module['LatestConflict']):
+                check(raw, row, [row], lambda a, b: related, endpoint=ref)
+
     def test_new_gitea_mode_does_not_require_legacy_releases_or_read_legacy_assets(self):
         self.history['archives'] = [{'tag': 'v2.0.0-custom.1'}]
         self.module['HISTORY_MODE'] = 'gitea'
