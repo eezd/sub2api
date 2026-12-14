@@ -148,9 +148,11 @@ def verify_runtime_image(archive, scratch, prefix, version, commit):
 
 
 def build(output, record, run_id):
+    from release_engine import build_configuration
     version, commit = record['version'], record['source_sha']
     prefix = f'sub2api-release-{run_id}'
     with ExitStack() as stack:
+        stack.enter_context(build_configuration())
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix, dir=output)))
         builder_context = scratch / 'builder'
         builder_context.mkdir()
@@ -179,7 +181,9 @@ def build(output, record, run_id):
         # The alias resolves here, not to the Runner's parent daemon on its separate network.
         test_docker = sidecar('docker', TEST_DOCKER_IMAGE, '--privileged',
                               '-e', 'DOCKER_TLS_CERTDIR=/certs', '-v', '/certs', '-v', '/var/lib/docker')
-        wait_for('docker', 'exec', test_docker, 'docker', '--host', 'unix:///var/run/docker.sock', 'info')
+        wait_for('docker', 'exec', test_docker, 'sh', '-c',
+                 'test -s /certs/client/ca.pem && test -s /certs/client/cert.pem && '
+                 'test -s /certs/client/key.pem && docker --host unix:///var/run/docker.sock info >/dev/null')
         certificates = scratch / 'test-docker-certs'
         certificates.mkdir(mode=0o700)
         for name in ('ca.pem', 'cert.pem', 'key.pem'):
@@ -250,7 +254,10 @@ def build(output, record, run_id):
         builder = prefix + '-oci'
         docker_context = prefix + '-context'
         stack.callback(cleanup, 'docker', 'context', 'rm', docker_context)
-        run('docker', 'context', 'create', docker_context)
+        certs = Path(os.environ['DOCKER_CERT_PATH'])
+        connection = ','.join((f'host={os.environ["DOCKER_HOST"]}', f'ca={certs / "ca.pem"}',
+                               f'cert={certs / "cert.pem"}', f'key={certs / "key.pem"}'))
+        run('docker', 'context', 'create', docker_context, '--docker', connection)
         stack.callback(cleanup, 'docker', 'buildx', 'rm', builder)
         run('docker', 'buildx', 'create', '--name', builder, '--driver', 'docker-container', docker_context)
         subprocess.run(['docker', 'buildx', 'build', '--builder', builder, '--platform', 'linux/amd64',

@@ -36,6 +36,13 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl python3 git docker-cli docker-buildx skopeo
+      - name: Bootstrap run-scoped TLS build engine
+        id: engine
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          CI_RUN_ID: ${{ gitea.run_id }}
+          CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
+        run: python3 scripts/release_engine.py
       - name: Resolve source once
         id: source
         env:
@@ -58,7 +65,10 @@ jobs:
           GITEA_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
           CI_RUN_ID: ${{ gitea.run_id }}
           CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
-          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}/docker
+          DOCKER_HOST: ${{ steps.engine.outputs.docker_host }}
+          DOCKER_TLS_VERIFY: ${{ steps.engine.outputs.docker_tls_verify }}
+          DOCKER_CERT_PATH: ${{ steps.engine.outputs.docker_cert_path }}
+          DOCKER_CONTEXT: ''
         run: |
           python3 scripts/manual-release.py
       - name: Clean only this run
@@ -67,6 +77,9 @@ jobs:
           RUNNER_TEMP: ${{ runner.temp }}
           CI_RUN_ID: ${{ gitea.run_id }}
           CI_RUN_ATTEMPT: ${{ gitea.run_attempt }}
-          DOCKER_CONFIG: ${{ runner.temp }}/sub2api-release-${{ gitea.run_id }}-${{ gitea.run_attempt }}/docker
+          DOCKER_HOST: ${{ steps.engine.outputs.docker_host }}
+          DOCKER_TLS_VERIFY: ${{ steps.engine.outputs.docker_tls_verify }}
+          DOCKER_CERT_PATH: ${{ steps.engine.outputs.docker_cert_path }}
+          DOCKER_CONTEXT: ''
         run: |
           python3 scripts/manual-release.py --cleanup

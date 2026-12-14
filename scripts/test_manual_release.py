@@ -175,8 +175,9 @@ class VerifyBuildTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
-    TLS_ENV = {'DOCKER_HOST': 'tcp://docker:2376', 'DOCKER_TLS_VERIFY': '1',
-               'DOCKER_CERT_PATH': '/fixture/client'}
+    TLS_ENV = {'DOCKER_HOST': 'tcp://sub2api-build-123-1:2376', 'DOCKER_TLS_VERIFY': '1',
+               'DOCKER_CERT_PATH': '/fixture/sub2api-build-engine-123-1/certs',
+               'CI_RUN_ID': '123', 'CI_RUN_ATTEMPT': '1', 'RUNNER_TEMP': '/fixture'}
 
     def test_preserves_runner_tls_environment_and_requires_native_linux_amd64(self):
         for platform in ('linux/x86_64', 'linux/amd64', 'linux/aarch64', 'windows/amd64'):
@@ -195,7 +196,8 @@ class WorkerTests(unittest.TestCase):
                    {'DOCKER_HOST': 'tcp://docker:2375'}, {'DOCKER_HOST': 'ssh://docker:2376'},
                    {'DOCKER_HOST': 'tcp://secret@docker:2376'}, {'DOCKER_HOST': 'tcp://docker:2376/path'},
                    {'DOCKER_TLS_VERIFY': ''}, {'DOCKER_TLS_VERIFY': '0'}, {'DOCKER_CERT_PATH': ''},
-                   {'DOCKER_CONTEXT': 'production'}]
+                   {'DOCKER_CONTEXT': 'production'}, {'DOCKER_HOST': 'tcp://another-run:2376'},
+                   {'DOCKER_CERT_PATH': '/another-run/certs'}]
         for changes in invalid:
             environment = dict(self.TLS_ENV, **changes) if changes else {}
             with (self.subTest(changes=changes), patch.dict(os.environ, environment, clear=True),
@@ -205,6 +207,100 @@ class WorkerTests(unittest.TestCase):
                 finally:
                     docker.assert_not_called()
                     self.assertEqual(dict(os.environ), environment)
+
+
+class LocalLifecycleTests(unittest.TestCase):
+    def test_main_preserves_publish_failure_when_cleanup_also_fails(self):
+        import io
+        stderr = io.StringIO()
+        with (patch.object(release.sys, 'argv', ['manual-release.py']),
+              patch.object(release, 'execute', side_effect=RuntimeError('publish result unknown; inspect remote')),
+              patch.object(release, 'cleanup_local', side_effect=ValueError('Docker cleanup offline')),
+              patch.object(release.sys, 'stderr', stderr)):
+            with self.assertRaisesRegex(RuntimeError, 'publish result unknown; inspect remote'):
+                release.main()
+        self.assertIn('Cleanup also failed: Docker cleanup offline', stderr.getvalue())
+
+    def test_success_with_cleanup_failure_still_fails(self):
+        with (patch.object(release.sys, 'argv', ['manual-release.py']),
+              patch.object(release, 'execute'),
+              patch.object(release, 'cleanup_local', side_effect=ValueError('cleanup incomplete'))):
+            with self.assertRaisesRegex(ValueError, 'cleanup incomplete'):
+                release.main()
+
+    def test_cleanup_preserves_first_failure_and_attempts_auth(self):
+        import io
+        import release_engine
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            'RUNNER_TEMP': directory, 'CI_RUN_ID': '123', 'CI_RUN_ATTEMPT': '1',
+            'DOCKER_HOST': 'tcp://sub2api-build-123-1:2376'}, clear=True):
+            release_engine.root_path().mkdir()
+            with (patch.object(release, 'worker_build_engine', side_effect=ValueError('inner TLS unavailable')),
+                  patch.object(release_engine, 'cleanup_parent', side_effect=RuntimeError('parent unavailable')),
+                  patch.object(release, 'cleanup_auth') as auth,
+                  patch.object(release.sys, 'stderr', stderr)):
+                with self.assertRaisesRegex(ValueError, 'inner TLS unavailable'):
+                    release.cleanup_local()
+                auth.assert_called_once_with('release')
+        self.assertIn('Additional cleanup failure: parent unavailable', stderr.getvalue())
+
+    def test_connection_failure_precedes_registry_login(self):
+        from contextlib import nullcontext
+        api = MagicMock()
+        api.request.return_value = {'id': 7, 'login': 'fixture'}
+        api.repo.return_value = {'full_name': release.REPO, 'private': False, 'permissions': {'push': True}}
+        with (patch.object(release, 'release_inputs', return_value=('main', 'a'*40, '123-1')),
+              patch.object(release, 'Gitea', return_value=api),
+              patch.object(release, 'credentials', return_value=nullcontext('/fixture/auth.json')),
+              patch.object(release, 'context', return_value={'source_branch_head': 'a'*40}),
+              patch.object(release, 'require_ancestor'),
+              patch.object(release, 'worker_build_engine', side_effect=ValueError('TLS unavailable')),
+              patch.object(release, 'login') as login,
+              patch.object(release, 'continue_release') as publish):
+            previous = os.umask(0o077)
+            try:
+                with self.assertRaisesRegex(ValueError, 'TLS unavailable'):
+                    release.execute()
+            finally:
+                os.umask(previous)
+            login.assert_not_called()
+            publish.assert_not_called()
+
+    def test_cleanup_orders_inner_resources_parent_and_auth_even_on_failure(self):
+        import release_build
+        import release_engine
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            'RUNNER_TEMP': directory, 'CI_RUN_ID': '123', 'CI_RUN_ATTEMPT': '1',
+            'DOCKER_HOST': 'tcp://sub2api-build-123-1:2376'}, clear=True):
+            root = release_engine.root_path()
+            (root / 'docker').mkdir(parents=True)
+            events = []
+            def inner(run):
+                self.assertEqual(run, '123-1')
+                self.assertEqual(os.environ['DOCKER_CONFIG'], str(root / 'docker'))
+                self.assertEqual(os.environ['BUILDX_CONFIG'], str(root / 'docker/buildx'))
+                events.append('inner')
+                raise RuntimeError('inner cleanup failed')
+            with (patch.object(release, 'worker_build_engine', side_effect=lambda: events.append('gate')),
+                  patch.object(release_build, 'cleanup_run', side_effect=inner),
+                  patch.object(release_engine, 'cleanup_parent', side_effect=lambda: events.append('parent')),
+                  patch.object(release, 'cleanup_auth', side_effect=lambda _: events.append('auth'))):
+                with self.assertRaisesRegex(RuntimeError, 'inner cleanup failed'):
+                    release.cleanup_local()
+            self.assertEqual(events, ['gate', 'inner', 'parent', 'auth'])
+            self.assertNotIn('BUILDX_CONFIG', os.environ)
+
+    def test_always_after_success_does_not_reconnect_to_deleted_engine(self):
+        import release_engine
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            'RUNNER_TEMP': directory, 'CI_RUN_ID': '123', 'CI_RUN_ATTEMPT': '1',
+            'DOCKER_HOST': 'tcp://sub2api-build-123-1:2376'}, clear=True):
+            with (patch.object(release, 'worker_build_engine') as gate,
+                  patch.object(release_engine, 'cleanup_parent') as parent):
+                release.cleanup_local()
+                gate.assert_not_called()
+                parent.assert_called_once_with()
 
 
 class SyncRegistryTests(unittest.TestCase):
@@ -939,6 +1035,22 @@ assert os.environ['REDIS_DB'] == '1'
                     if flag == 'true':
                         expected.append('install -y --no-install-recommends git-lfs')
                     self.assertEqual(installs, expected)
+
+    def test_bootstrap_has_no_secret_and_passes_only_run_tls_outputs(self):
+        import yaml
+        workflow = yaml.load((ROOT / '.gitea/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
+        steps = workflow['jobs']['release']['steps']
+        bootstrap = next(step for step in steps if step.get('id') == 'engine')
+        self.assertEqual(bootstrap['run'], 'python3 scripts/release_engine.py')
+        self.assertEqual(set(bootstrap['env']), {'RUNNER_TEMP', 'CI_RUN_ID', 'CI_RUN_ATTEMPT'})
+        self.assertNotIn('secrets.', json.dumps(bootstrap))
+        for name in ('Build and publish fixed source once', 'Clean only this run'):
+            step = next(step for step in steps if step.get('name') == name)
+            for variable, output in (('DOCKER_HOST', 'docker_host'), ('DOCKER_TLS_VERIFY', 'docker_tls_verify'),
+                                     ('DOCKER_CERT_PATH', 'docker_cert_path')):
+                self.assertEqual(step['env'][variable], '${{ steps.engine.outputs.' + output + ' }}')
+            self.assertEqual(step['env']['DOCKER_CONTEXT'], '')
+        self.assertLess(steps.index(bootstrap), next(i for i, step in enumerate(steps) if step.get('name') == 'Resolve source once'))
 
     def test_web_contract_shared_serial_group_and_exact_cleanup(self):
         import yaml

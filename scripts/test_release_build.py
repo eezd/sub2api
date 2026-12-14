@@ -78,6 +78,8 @@ class ReleaseBuildTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {'DOCKER_HOST': 'tcp://docker:2376', 'DOCKER_TLS_VERIFY': '1',
                                                   'DOCKER_CERT_PATH': '/fixture/parent-certs',
                                                   'GITEA_RELEASE_TOKEN': 'synthetic-publisher-secret'}, clear=True))
+        os.environ.update(RUNNER_TEMP=str(self.root), CI_RUN_ID='123', CI_RUN_ATTEMPT='1')
+        (self.root / 'sub2api-build-engine-123-1/docker').mkdir(parents=True, mode=0o700)
         self.enterContext(patch.object(release_build, 'ROOT', self.root))
         self.enterContext(patch.object(release_build, 'run', side_effect=self.command))
         self.enterContext(patch.object(release_build.subprocess, 'run', side_effect=self.process))
@@ -170,8 +172,9 @@ class ReleaseBuildTests(unittest.TestCase):
                                  '--network', self.PREFIX, '--network-alias', 'docker', '--privileged',
                                  '-e', 'DOCKER_TLS_CERTDIR=/certs', '-v', '/certs', '-v', '/var/lib/docker',
                                  release_build.TEST_DOCKER_IMAGE))
-        self.ready.assert_any_call('docker', 'exec', self.PREFIX + '-docker', 'docker', '--host',
-                                   'unix:///var/run/docker.sock', 'info')
+        self.ready.assert_any_call('docker', 'exec', self.PREFIX + '-docker', 'sh', '-c',
+                                   'test -s /certs/client/ca.pem && test -s /certs/client/cert.pem && '
+                                   'test -s /certs/client/key.pem && docker --host unix:///var/run/docker.sock info >/dev/null')
         self.ready.assert_any_call('docker', 'exec', self.PREFIX + '-postgres', 'pg_isready',
                                    '-h', '127.0.0.1', '-U', 'sub2api')
         self.ready.assert_any_call('docker', 'exec', self.PREFIX + '-redis', 'redis-cli', 'ping')
@@ -186,7 +189,8 @@ class ReleaseBuildTests(unittest.TestCase):
             'DOCKER_TLS_VERIFY=1', 'DOCKER_CERT_PATH=/work/test-docker-certs',
             'TESTCONTAINERS_HOST_OVERRIDE=docker'])
         for args in commands:
-            self.assertNotIn('/fixture/parent-certs', ' '.join(args))
+            if args[:3] != ('docker', 'context', 'create'):
+                self.assertNotIn('/fixture/parent-certs', ' '.join(args))
             self.assertNotIn('synthetic-publisher-secret', ' '.join(args))
             self.assertNotIn(':2375', ' '.join(args))
         self.assertEqual(self.pipe.call_args.args[0], ['git', '-C', str(self.root), 'archive', 'a' * 40])
@@ -244,7 +248,9 @@ class ReleaseBuildTests(unittest.TestCase):
         self.build()
         context = self.PREFIX + '-context'
         builder = self.PREFIX + '-oci'
-        self.assertIn(('run', ('docker', 'context', 'create', context)), self.events)
+        self.assertIn(('run', ('docker', 'context', 'create', context, '--docker',
+                                   'host=tcp://docker:2376,ca=/fixture/parent-certs/ca.pem,'
+                                   'cert=/fixture/parent-certs/cert.pem,key=/fixture/parent-certs/key.pem')), self.events)
         self.assertIn(('run', ('docker', 'buildx', 'create', '--name', builder, '--driver', 'docker-container', context)), self.events)
         build, = [args for kind, args in self.events if kind == 'process' and args[:3] == ('docker', 'buildx', 'build')]
         self.assertEqual(build[build.index('--builder') + 1], builder)

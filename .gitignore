@@ -136,6 +136,8 @@ scripts
 !/scripts/test_delivery_ci.py
 !/scripts/gitea_http.py
 !/scripts/release_build.py
+!/scripts/release_engine.py
+!/scripts/test_release_engine.py
 !/scripts/test_manual_release.py
 !/scripts/test_release_build.py
 !/scripts/test_sync_github.py

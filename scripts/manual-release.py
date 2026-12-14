@@ -372,14 +372,18 @@ def release_inputs():
 
 
 def worker_build_engine():
+    from release_engine import alias, root_path
     host = urllib.parse.urlsplit(os.environ.get('DOCKER_HOST', ''))
     require(host.scheme == 'tcp' and host.hostname and host.port == 2376 and
             not host.username and not host.password and not host.path and not host.query and not host.fragment,
             'Require an explicit remote TLS Docker connection on port 2376')
     require(os.environ.get('DOCKER_TLS_VERIFY') == '1' and os.environ.get('DOCKER_CERT_PATH'),
-            'Require DOCKER_TLS_VERIFY=1 and DOCKER_CERT_PATH from the Runner')
-    require(not os.environ.get('DOCKER_CONTEXT'), 'DOCKER_CONTEXT must not override the Runner TLS connection')
-    # Preserve the Runner connection and its certificates; never fall back to a local socket.
+            'Require DOCKER_TLS_VERIFY=1 and DOCKER_CERT_PATH for the build engine')
+    require(not os.environ.get('DOCKER_CONTEXT'), 'DOCKER_CONTEXT must not override the explicit TLS connection')
+    require(os.environ['DOCKER_HOST'] == f'tcp://{alias()}:2376' and
+            os.environ['DOCKER_CERT_PATH'] == str(root_path() / 'certs'),
+            'Docker endpoint and certificates must belong to this run-scoped build engine')
+    # Preserve the explicit connection and its certificates; never fall back to a local socket.
     require(run('docker', 'info', '--format', '{{.OSType}}/{{.Architecture}}') in ('linux/x86_64', 'linux/amd64'),
             'Require a native Linux amd64 build engine')
 
@@ -707,28 +711,57 @@ def execute():
         require_ancestor(value['source_branch_head'], 'FETCH_HEAD')
         require_ancestor(commit, value['source_branch_head'])
         require_ancestor(UPSTREAM_COMMIT, commit)
+        worker_build_engine()
         login(authfile, 'git.134333.xyz', actor['login'], api.token)
         os.environ['CI_REGISTRY_AUTH'] = authfile
         version = continue_release(api, authfile, branch, commit, run_id)
     print('Verified Gitea release:', WEB + '/releases/tag/' + version, flush=True)
 
 
+def cleanup_local():
+    from release_build import cleanup_run
+    from release_engine import build_configuration, cleanup_parent, root_path
+    run_id = identity()
+    errors = []
+    try:
+        if root_path().exists() and os.environ.get('DOCKER_HOST'):
+            worker_build_engine()
+            with build_configuration():
+                cleanup_run(run_id)
+    except Exception as error:
+        errors.append(error)
+    for cleanup in (cleanup_parent, lambda: cleanup_auth('release'),
+                    lambda: (Path(os.environ['RUNNER_TEMP']) / ('sub2api-release-' + run_id + '.json')).unlink(missing_ok=True)):
+        try:
+            cleanup()
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        for error in errors[1:]:
+            print('Additional cleanup failure: ' + str(error), file=sys.stderr, flush=True)
+        raise errors[0]
+
+
+def main():
+    if sys.argv[1:] == ['--cleanup']:
+        cleanup_local()
+    elif sys.argv[1:] in ([], ['--verify-only']):
+        try:
+            verify_build() if sys.argv[1:] else execute()
+        except BaseException:
+            try:
+                cleanup_local()
+            except Exception as error:
+                print('Cleanup also failed: ' + str(error), file=sys.stderr, flush=True)
+            raise
+        else:
+            cleanup_local()
+    else:
+        sys.exit('Usage: manual-release.py [--verify-only]')
+
+
 if __name__ == '__main__':
     try:
-        if sys.argv[1:] == ['--cleanup']:
-            from release_build import cleanup_run
-            run_id = identity()
-            try:
-                cleanup_run(run_id)
-            finally:
-                cleanup_auth('release')
-                path = Path(os.environ['RUNNER_TEMP']) / ('sub2api-release-' + run_id + '.json')
-                path.unlink(missing_ok=True)
-        elif sys.argv[1:] == ['--verify-only']:
-            verify_build()
-        elif not sys.argv[1:]:
-            execute()
-        else:
-            sys.exit('Usage: manual-release.py [--verify-only]')
+        main()
     except (RuntimeError, ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f'Workflow stopped: {error}')

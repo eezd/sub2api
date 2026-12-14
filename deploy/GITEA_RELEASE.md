@@ -55,7 +55,10 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 
 目标平台为 **Gitea 28.4.0、Runner 6.2.0**，使用 `docker` 标签、`node:24-trixie` 控制容器及本任务临时目录。平台版本和 Runner 在线不等于本轮工作流实跑通过。
 
-- 沿用非生产 TLS DIND：`DOCKER_HOST=tcp://docker:2376`、`DOCKER_TLS_VERIFY=1`、`DOCKER_CERT_PATH=/certs/client`，要求原生 Linux amd64。不能回退明文 2375、本地/生产 socket、默认 context 或 `DOCKER_CONTEXT`，不修改父证书。Buildx 使用本任务具名 context/builder。
+- `scripts/release_engine.py` 在**不注入发布 Secret**的 bootstrap 步骤中，仅用 Runner 自动提供的独立非生产父 DIND socket 引导本 run/attempt 专属 TLS 构建 DIND；不接宿主生产 socket，不改共享 Runner、`valid_volumes` 或父证书，不挂宿主证书。父命令使用独立空 HOME/Docker 配置和环境白名单，不继承 Token、helper、authfile 或 context。
+- 当前 job 的 `HOSTNAME` 仅作 12/64 位容器 ID 选择器；检查完整 ID、运行态及非 host PID/network，并在该完整 ID 内 `exec readlink` 比对当前进程的 PID/network namespace 身份。只从已确认 job 的网络读取唯一可用的自定义 local bridge；没有、多个或默认 bridge 均停止，不猜 Runner 名称、ID、IP 或遍历其他 job。
+- 构建 DIND 固定使用下述测试 DIND 的同一镜像摘要，带精确 run/attempt 标签和匿名证书/数据卷，加入 job 已有网络并使用本 run 的 DNS 别名，不发布宿主端口。三份客户端证书均非空且 daemon ready 后，单次 `docker cp` 到任务私有目录（目录 0700、文件 0600），再有界只读等待 TLS 连接。控制器仍只接受显式 `tcp://sub2api-build-<run>-<attempt>:2376`、`DOCKER_TLS_VERIFY=1`、本任务 `DOCKER_CERT_PATH` 及原生 Linux amd64；不能回退明文 2375、socket、默认 context 或 `DOCKER_CONTEXT`。连接检查先于 Registry 登录。
+- Buildx 使用本任务具名 context/builder，context 显式绑定 TLS endpoint/CA/cert/key；metadata 位于独立任务目录，不随认证或匿名检查的 HOME/DOCKER_CONFIG 切换而丢失。构建/父连接和证书不传给候选。
 - 真实 Testcontainers 使用任务专属 privileged 测试 DIND，固定 `docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c`，隔离网络、匿名数据/证书卷，无父证书/socket、宿主端口。privileged DIND 共享内核，不宣称虚拟机沙箱。
 - 仅把测试 daemon 的三份临时客户端证书复制给候选，文件 0444、子目录 0755、scratch 外层 0700。候选连接自身网络别名 `docker:2376`、`/work/test-docker-certs`，`TESTCONTAINERS_HOST_OVERRIDE=docker`；不连接 Runner 父 daemon。
 - 固定源码通过 `git archive` / `docker cp` 传给非 root `node` 候选，无 `.git`、发布凭据、父证书、生产数据、宿主 bind mount，保留 cap-drop ALL 和 no-new-privileges。数据库和 Redis 使用隔离夹具。
@@ -63,7 +66,7 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 - 对**最终 OCI 原件**转 Docker archive，导入本次非生产 TLS 引擎；以默认 ENTRYPOINT、无网络及有界资源运行 `-version`，核对版本和完整 commit。不覆盖入口、直接调用内部二进制、重建或提前推 Registry。该 smoke 不是镜像数据库/health/旧库升级的替代验收。实际 skip 须如实记录。
 - `umask 077` 保护凭据，仅镜像公开上下文保留源码 mode，入口显式 `COPY --chmod=0755`。裸二进制实测 182,673,568 字节已超过旧 180MB 限额，现限定 **小于 256,000,000 字节**；附件和单 OCI blob 仍小于 **90,000,000 字节**，没有放宽上传预算。
 - 候选失败完整日志按 8192 字节分块 `repr` 转义，保留最早错误和栈，不解释候选工作流命令。临时日志不作为附件。
-- 控制器 finally 与工作流 always 取消兜底仅清理本次 run/attempt 容器、匿名卷、网络、候选/检查镜像、builder/context、认证和临时目录。不做全局 prune、重启共享服务、Generic 暂存、分片或跨任务缓存。
+- 控制器 finally 与工作流 always 取消兜底先清理构建引擎内本次 run/attempt 的容器、匿名卷、网络、候选/检查镜像及 builder/context，再通过独立父连接复核临时构建 DIND 的精确名称、run/attempt 标签和固定镜像，删除该容器及经标签回读确认的匿名卷，最后移除证书、metadata、认证和临时目录。bootstrap 在任何父写入前记录本任务归属，半途失败和取消兜底可找回资源；没有容器不代表匿名卷不存在。复用 job 的网络不删除；不做全局 prune、重启共享服务、自动重试写入、Generic 暂存、分片或跨任务缓存。
 
 ## 发布顺序与 latest
 
