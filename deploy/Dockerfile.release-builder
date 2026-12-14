@@ -1,5 +1,8 @@
 FROM golang:1.27.5-bookworm AS go-toolchain
+FROM docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c AS docker-client
 FROM node:24-bookworm
+COPY --from=docker-client /usr/local/bin/docker /usr/local/bin/docker
+RUN docker --version
 COPY --from=go-toolchain /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:/usr/local/bin:$PATH
 RUN apt-get update && apt-get install -y --no-install-recommends jq python3 redis-server && \
