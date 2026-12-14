@@ -16,7 +16,7 @@ import release_build
 
 
 class BuildReleaseScriptTests(unittest.TestCase):
-    def test_integration_budget_keeps_all_checks_and_stops_on_failure(self):
+    def test_unit_and_integration_budgets_keep_all_checks_and_stop_on_failure(self):
         script = (Path(__file__).resolve().parent / 'build-release.sh').read_text()
         # Intercept commands, not the script: no source copy, installs, or services.
         stubs = r'''
@@ -40,7 +40,7 @@ make() {
                 self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
                 lines = result.stdout.splitlines()
                 self.assertEqual(lines[:3], ['pnpm <--dir> <frontend> <install> <--frozen-lockfile>',
-                                            'make <test-frontend>', 'make <-C> <backend> <test-unit>'])
+                                            'make <test-frontend>', 'make <-C> <backend> <test-unit> <TEST_FLAGS=-timeout=30m>'])
                 if target == 'test-unit':
                     self.assertEqual(len(lines), 3)
                 else:

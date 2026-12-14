@@ -8,7 +8,8 @@ cd -- "$HOME/source"
 
 pnpm --dir frontend install --frozen-lockfile
 make test-frontend
-make -C backend test-unit
+# The isolated handler suite exceeds Go's default 10-minute per-package timeout.
+make -C backend test-unit TEST_FLAGS='-timeout=30m'
 (cd backend && golangci-lint run --timeout=30m ./...)
 export SUB2API_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2api_test?sslmode=disable'
 export SUB2API_TEST_REDIS_URL='redis://redis:6379/0'
