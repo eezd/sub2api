@@ -6,20 +6,52 @@ mkdir -p "$HOME/source" /work/output
 cp -R /work/source/. "$HOME/source/"
 cd -- "$HOME/source"
 
-pnpm --dir frontend install --frozen-lockfile
-make test-frontend
-# The isolated handler suite exceeds Go's default 10-minute per-package timeout.
-make -C backend test-unit TEST_FLAGS='-timeout=30m'
-(cd backend && golangci-lint run --timeout=30m ./...)
+stage() {
+    local name=$1 start=$SECONDS rc=0
+    shift
+    printf 'release-stage %s start 0\n' "$name"
+    "$@" || rc=$?
+    printf 'release-stage %s %s %d\n' "$name" "$([[ $rc == 0 ]] && echo pass || echo fail)" "$((SECONDS-start))"
+    return "$rc"
+}
+
+preflight() {
+    local tool
+    for tool in docker redis-server golangci-lint jq curl make; do
+        command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; return 1; }
+    done
+    node -e 'if (+process.versions.node.split(".")[0] < 22) process.exit(1)' &&
+        [[ $(pnpm --version) == 9.* ]] &&
+        go -C backend list -m -mod=readonly >/dev/null &&
+        redis-server --version &&
+        [[ $DOCKER_HOST == tcp://docker:2376 && $DOCKER_TLS_VERIFY == 1 && -z ${DOCKER_CONTEXT:-} ]] &&
+        timeout 20 docker info --format '{{.ServerVersion}}' &&
+        timeout 5 bash -c 'exec 3<>/dev/tcp/postgres/5432' &&
+        timeout 5 bash -c 'exec 3<>/dev/tcp/redis/6379'
+}
+
+stage preflight preflight
+# Only checks overlap. Vite writes into backend/internal/web, so build after both lanes.
+(
+    stage frontend-install pnpm --dir frontend install --frozen-lockfile
+    stage frontend-check make test-frontend
+) &
+frontend=$!
+stage backend-unit make -C backend test-unit TEST_FLAGS='-timeout=30m' &
+unit=$!
+# Bash is PID 1 in the disposable candidate. On failure its exit stops the other lane.
+wait -n -p finished "$frontend" "$unit"
+if [[ $finished == "$frontend" ]]; then wait "$unit"; else wait "$frontend"; fi
+stage backend-lint bash -c 'cd backend && golangci-lint run --timeout=30m ./...'
 export SUB2API_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2api_test?sslmode=disable'
 export SUB2API_TEST_REDIS_URL='redis://redis:6379/0'
 export PROMPT_AUDIT_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2api_audit?sslmode=disable'
 export PROMPT_AUDIT_TEST_REDIS_ADDR='redis:6379'
 # The repository suite exceeds Go's default 10m package budget with fresh databases.
-make -C backend test-integration TEST_FLAGS='-timeout=30m'
-pnpm --dir frontend run build
+stage backend-integration make -C backend test-integration TEST_FLAGS='-timeout=30m'
+stage frontend-build pnpm --dir frontend run build
 
-bash /work/package.sh /work/output
+stage package bash /work/package.sh /work/output
 
 /work/output/sub2api-linux-amd64 -version 2>&1 | grep -F "$VERSION" | grep -F "$SOURCE_SHA"
 export DATA_DIR=$(mktemp -d)

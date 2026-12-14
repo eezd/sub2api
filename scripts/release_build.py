@@ -147,6 +147,48 @@ def verify_runtime_image(archive, scratch, prefix, version, commit):
             raise RuntimeError('Final OCI image entrypoint or version check failed')
 
 
+def stage_summary(path):
+    # Candidate diagnostics are not evidence of success or workflow commands.
+    with path.open('rb') as log:
+        for line in iter(lambda: log.readline(256), b''):
+            if re.fullmatch(rb'release-stage [a-z-]{1,32} (?:pass|fail) [0-9]{1,6}\n', line):
+                print('Candidate:', line.decode().strip(), flush=True)
+
+
+def copy_resources(commit, destination, package, package_name):
+    # Only Git blobs from the frozen tree enter the context. Never unpack candidate paths.
+    tree = run('git', '-C', str(ROOT), 'ls-tree', '-rz', commit, '--', 'backend/resources/')
+    expected = {}
+    for entry in tree.rstrip('\0').split('\0'):
+        metadata, _, path = entry.partition('\t')
+        if not re.fullmatch(r'100(?:644|755) blob [0-9a-f]{40}', metadata):
+            raise ValueError('Expected regular files in candidate resources')
+        relative = Path(path).relative_to('backend/resources')
+        if '..' in relative.parts:
+            raise ValueError('Invalid resource path')
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open('xb') as output:
+            subprocess.run(['git', '-C', str(ROOT), 'cat-file', 'blob', metadata.split()[-1]],
+                           stdout=output, check=True, env=child_env())
+        target.chmod(0o755 if metadata.startswith('100755') else 0o644)
+        expected[relative.as_posix()] = sha(target)
+
+    prefix = package_name + '/resources/'
+    for member in package:
+        if '..' in member.name.split('/') or member.name.startswith('/') or not (member.isfile() or member.isdir()):
+            raise ValueError('Unsafe package entry')
+        if member.name != Path(member.name).as_posix() or (member.name == prefix.rstrip('/') and not member.isdir()):
+            raise ValueError('Invalid package path')
+        if member.isdir() or not member.name.startswith(prefix):
+            continue
+        digest = expected.pop(member.name[len(prefix):], None)
+        if not digest or hashlib.file_digest(package.extractfile(member), 'sha256').hexdigest() != digest:
+            raise ValueError('Package resources differ from fixed source')
+    if expected:
+        raise ValueError('Package is missing resources from fixed source')
+
+
 def build(output, record, run_id):
     from release_engine import build_configuration
     version, commit = record['version'], record['source_sha']
@@ -217,6 +259,7 @@ def build(output, record, run_id):
         # Candidate output is not trusted workflow-command input.
         with (scratch / 'candidate.log').open('wb') as log:
             status = subprocess.run(['docker', 'start', '-a', container], stdout=log, stderr=subprocess.STDOUT, env=child_env())
+        stage_summary(scratch / 'candidate.log')
         if status.returncode or run('docker', 'inspect', '-f', '{{.State.ExitCode}}', container) != '0':
             # Preserve the first failure as well as its stack, without interpreting
             # candidate control characters or newlines as Actions commands.
@@ -229,14 +272,11 @@ def build(output, record, run_id):
 
         context = scratch / 'image'
         (context / 'backend').mkdir(parents=True)
-        for relative in ('Dockerfile.goreleaser', 'deploy/docker-entrypoint.sh', 'backend/resources',
+        for relative in ('Dockerfile.goreleaser', 'deploy/docker-entrypoint.sh',
                          'THIRD_PARTY_NOTICES.md', 'LICENSES/BEpusdt-GPL-3.0.txt'):
             source, destination = ROOT / relative, context / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if source.is_dir():
-                shutil.copytree(source, destination)
-            else:
-                shutil.copy2(source, destination)
+            shutil.copy2(source, destination)
         dockerfile = context / 'Dockerfile.goreleaser'
         content = dockerfile.read_text()
         instruction = 'COPY sub2api /app/sub2api'
@@ -248,6 +288,7 @@ def build(output, record, run_id):
             copy_artifact(container, name, context / name, BINARY_LIMIT)
             package_name = f'sub2api_{version}_linux_{arch}'
             with tarfile.open(output / (package_name + '.tar.gz')) as package:
+                copy_resources(commit, context / 'backend/resources', package, package_name)
                 binary = package.getmember(package_name + '/sub2api')
                 if not binary.isfile() or hashlib.file_digest(package.extractfile(binary), 'sha256').hexdigest() != sha(context / name):
                     raise ValueError('Image binary differs from the verified package')

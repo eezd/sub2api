@@ -16,6 +16,44 @@ import release_build
 
 
 class BuildReleaseScriptTests(unittest.TestCase):
+    def test_summary_only_prints_timings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'candidate.log'
+            log.write_bytes(b'release-stage backend-unit pass 677\n::error::ignored\n'
+                            b'release-stage frontend fail 1::error::invalid\n')
+            console = io.StringIO()
+            with redirect_stdout(console):
+                release_build.stage_summary(log)
+            self.assertEqual(console.getvalue(), 'Candidate: release-stage backend-unit pass 677\n')
+
+    def test_fixed_git_resources_match_exactly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ['git', '-C', directory]
+            subprocess.run([*git, 'init', '-q'], check=True)
+            resource = root / 'backend/resources/model/file.json'
+            resource.parent.mkdir(parents=True)
+            resource.write_bytes(b'fixed')
+            subprocess.run([*git, 'add', 'backend'], check=True)
+            tree = subprocess.check_output([*git, 'write-tree'], text=True).strip()
+            resource.write_bytes(b'changed')
+            for case, entries in [('ok', ['file']), ('missing', []), ('extra', ['file', 'other']),
+                                  ('duplicate', ['file', 'file'])]:
+                with self.subTest(case=case), patch.object(release_build, 'ROOT', root):
+                    target = root / case
+                    with tarfile.open(root / 'package.tar', 'w') as package:
+                        for name in entries:
+                            member = tarfile.TarInfo(f'pkg/resources/model/{name}.json')
+                            member.size = 5
+                            package.addfile(member, io.BytesIO(b'fixed'))
+                    with tarfile.open(root / 'package.tar') as package:
+                        if case == 'ok':
+                            release_build.copy_resources(tree, target, package, 'pkg')
+                            self.assertEqual((target / 'model/file.json').read_bytes(), b'fixed')
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'resources'):
+                                release_build.copy_resources(tree, target, package, 'pkg')
+
     def test_unit_and_integration_budgets_keep_all_checks_and_stop_on_failure(self):
         script = (Path(__file__).resolve().parent / 'build-release.sh').read_text()
         # Intercept commands, not the script: no source copy, installs, or services.
@@ -23,29 +61,44 @@ class BuildReleaseScriptTests(unittest.TestCase):
 mkdir() { :; }
 cp() { :; }
 cd() { :; }
-pnpm() { printf 'pnpm'; printf ' <%s>' "$@"; printf '\n'; }
-golangci-lint() { printf 'lint\n'; }
+node() { :; }
+go() { :; }
+docker() { :; }
+redis-server() { :; }
+jq() { :; }
+curl() { :; }
+golangci-lint() { :; }
+timeout() { if [[ $FAIL_TARGET == preflight ]]; then return 37; fi; }
+bash() { echo lint; }
+pnpm() { if [[ $1 == --version ]]; then echo 9.15.9; else echo "pnpm $*"; fi; }
 make() {
-    printf 'make'; printf ' <%s>' "$@"; printf '\n'
+    echo "make $*"
     for arg in "$@"; do
         if [[ "$arg" == "$FAIL_TARGET" ]]; then return 37; fi
     done
 }
 '''
-        for target in ('test-unit', 'test-integration'):
+        for target in ('preflight', 'test-frontend', 'test-unit', 'test-integration'):
             with self.subTest(target=target):
                 result = subprocess.run(['/bin/bash', '-c', stubs + script],
-                                        env={'PATH': os.defpath, 'FAIL_TARGET': target},
+                                        env={'PATH': os.defpath, 'FAIL_TARGET': target,
+                                             'DOCKER_HOST': 'tcp://docker:2376', 'DOCKER_TLS_VERIFY': '1'},
                                         text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 37, result.stdout + result.stderr)
                 lines = result.stdout.splitlines()
-                self.assertEqual(lines[:3], ['pnpm <--dir> <frontend> <install> <--frozen-lockfile>',
-                                            'make <test-frontend>', 'make <-C> <backend> <test-unit> <TEST_FLAGS=-timeout=30m>'])
-                if target == 'test-unit':
-                    self.assertEqual(len(lines), 3)
+                self.assertIn(' fail ', result.stdout)
+                self.assertNotIn('release-stage frontend-build', result.stdout)
+                self.assertNotIn('release-stage package', result.stdout)
+                if target == 'preflight':
+                    self.assertNotIn('frontend-install', result.stdout)
+                    self.assertNotIn('backend-unit', result.stdout)
+                if target != 'test-integration':
+                    self.assertNotIn('lint', lines)
                 else:
-                    self.assertEqual(lines[3:], ['lint', 'make <-C> <backend> <test-integration> <TEST_FLAGS=-timeout=30m>'])
-                self.assertNotIn('<build>', result.stdout)
+                    for cmd in ('pnpm --dir frontend install --frozen-lockfile', 'make test-frontend',
+                                'make -C backend test-unit TEST_FLAGS=-timeout=30m'):
+                        self.assertLess(lines.index(cmd), lines.index('lint'))
+                    self.assertIn('make -C backend test-integration TEST_FLAGS=-timeout=30m', lines)
 
 
 class ReleaseBuildTests(unittest.TestCase):
@@ -96,6 +149,9 @@ class ReleaseBuildTests(unittest.TestCase):
 
     def command(self, *args):
         self.events.append(('run', args))
+        if args[0] == 'git' and args[3] == 'ls-tree':
+            self.assertEqual(args[5], self.RECORD['source_sha'])
+            return '100644 blob ' + 'b' * 40 + '\tbackend/resources/fixture\0'
         if args[:3] == ('docker', 'run', '-d') and release_build.TEST_DOCKER_IMAGE in args:
             self.maybe_fail('daemon-create', args)
         if args[:2] == ('docker', 'create'):
@@ -131,8 +187,11 @@ class ReleaseBuildTests(unittest.TestCase):
         if args[:3] == ['docker', 'cp', '-']:
             self.assertIs(kwargs['stdin'], self.archive_output)
             self.maybe_fail('source-copy', args)
+        if args[0] == 'git' and args[3] == 'cat-file':
+            kwargs['stdout'].write(b'candidate')
         if args[:3] == ['docker', 'buildx', 'build']:
             context = Path(args[-1])
+            self.assertEqual((context / 'backend/resources/fixture').read_bytes(), b'candidate')
             self.context_modes = {name: stat.S_IMODE((context / name).stat().st_mode)
                                   for name in ('deploy/docker-entrypoint.sh', 'THIRD_PARTY_NOTICES.md')}
             self.maybe_fail('oci-build', args)
@@ -158,8 +217,17 @@ class ReleaseBuildTests(unittest.TestCase):
                 member = tarfile.TarInfo(name.removesuffix('.tar.gz') + '/sub2api')
                 member.size = len(binary)
                 package.addfile(member, io.BytesIO(binary))
+                resource = tarfile.TarInfo(name.removesuffix('.tar.gz') + '/resources/fixture')
+                resource.size = 9
+                package.addfile(resource, io.BytesIO(b'candidate' if self.failure != 'resources' else b'different'))
         else:
             output.write_bytes(binary)
+
+    def test_mismatched_resources_stop_before_buildx(self):
+        self.failure = 'resources'
+        with self.assertRaisesRegex(ValueError, 'resources differ'):
+            self.build()
+        self.assertFalse(any(args[:3] == ('docker', 'buildx', 'build') for _, args in self.events))
 
     def build(self):
         release_build.build(self.output, self.RECORD, '123-1')
