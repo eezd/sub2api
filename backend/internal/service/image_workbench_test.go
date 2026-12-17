@@ -13,6 +13,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -208,7 +210,7 @@ func TestWorkbenchBackgroundLifecycle(t *testing.T) {
 	for _, cancelTask := range []bool{false, true} {
 		t.Run(map[bool]string{false: "离页继续并保留部分结果", true: "主动取消"}[cancelTask], func(t *testing.T) {
 			repo := &workbenchTaskStore{done: make(chan struct{})}
-			s := &ImageWorkbenchService{repo: repo, keys: &APIKeyService{apiKeyRepo: workbenchTestKeys{key: &APIKey{UserID: 1, Key: "private-test-key"}}}, dir: t.TempDir(), requestLimit: WorkbenchRequestLimit, cancels: make(map[string]context.CancelFunc)}
+			s := &ImageWorkbenchService{storage: workbenchTestStorage(t), repo: repo, keys: &APIKeyService{apiKeyRepo: workbenchTestKeys{key: &APIKey{Status: StatusActive, UserID: 1, Key: "private-test-key"}}}, dir: t.TempDir(), requestLimit: WorkbenchRequestLimit, cancels: make(map[string]context.CancelFunc)}
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			calls := 0
@@ -305,7 +307,8 @@ func TestWorkbenchReferenceProtocols(t *testing.T) {
 	data := workbenchTestPNG(t)
 	a := WorkbenchAsset{ID: uuid.NewString(), Filename: "ref.png", MimeType: "image/png", Size: int64(len(data)), Width: 2, Height: 2, Draft: true}
 	s := &ImageWorkbenchService{dir: t.TempDir(), requestLimit: WorkbenchRequestLimit, repo: workbenchReferenceStore{asset: a}}
-	require.NoError(t, s.writeAsset(1, a, data))
+	require.NoError(t, os.MkdirAll(filepath.Dir(s.assetPath(1, a.ID)), 0700))
+	require.NoError(t, os.WriteFile(s.assetPath(1, a.ID), data, 0600))
 	in := workbenchTestInput()
 	in.ReferenceIDs = []string{a.ID}
 	request, err := s.generationRequest(context.Background(), 1, in, &APIKey{Key: "test"}, httptest.NewRequest("POST", "/", nil))
@@ -338,7 +341,7 @@ func TestWorkbenchReferenceProtocols(t *testing.T) {
 }
 func TestWorkbenchShutdownInterruptsWithoutRetry(t *testing.T) {
 	repo := &workbenchTaskStore{done: make(chan struct{})}
-	s := &ImageWorkbenchService{repo: repo, keys: &APIKeyService{apiKeyRepo: workbenchTestKeys{key: &APIKey{UserID: 1, Key: "test"}}}, dir: t.TempDir(), requestLimit: WorkbenchRequestLimit, cancels: make(map[string]context.CancelFunc)}
+	s := &ImageWorkbenchService{storage: workbenchTestStorage(t), repo: repo, keys: &APIKeyService{apiKeyRepo: workbenchTestKeys{key: &APIKey{Status: StatusActive, UserID: 1, Key: "test"}}}, dir: t.TempDir(), requestLimit: WorkbenchRequestLimit, cancels: make(map[string]context.CancelFunc)}
 	entered := make(chan struct{})
 	calls := 0
 	s.BindGateway(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { calls++; close(entered); <-r.Context().Done() }))

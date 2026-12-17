@@ -76,6 +76,7 @@ export default {
     more: '更多',
     close: '关闭',
     toggleMenu: '切换菜单',
+    yesterdaySiteRank: '昨日消费：全站第 {rank} 名',
     userMenu: '用户菜单',
     userId: '用户 ID',
     copyUserId: '复制用户 ID：{id}',
@@ -190,20 +191,6 @@ export default {
 
   // Navigation
   nav: {
-    chat: 'Chat 对话',
-    imageWorkbench: '生图工具台',
-    customerSummary: {
-      knownDayBoundary: '自然日 · {timezone} {offset}',
-      title: '账户摘要',
-      balance: '余额',
-      today: '今日已用',
-      usage: '用量',
-      dayBoundary: '服务端统计时区自然日（具体时区未返回）',
-      updated: '摘要更新于 {time}',
-      notLoaded: '摘要尚未加载',
-      refresh: '刷新消费摘要',
-      stale: '保留上次成功结果，待刷新。',
-    },
     customerWorkspace: '工作台',
     customerTools: '接入与工具',
     customerAccount: '充值与账单',
@@ -214,6 +201,8 @@ export default {
     dashboard: '仪表盘',
     announcements: '公告',
     apiKeys: 'API 密钥',
+    chat: 'Chat 对话',
+    imageWorkbench: '生图工具台',
     batchImage: '批量生图',
     usage: '使用记录',
     redeem: '兑换',

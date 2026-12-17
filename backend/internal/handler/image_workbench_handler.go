@@ -55,7 +55,7 @@ func (h *ImageWorkbenchHandler) Limits(c *gin.Context) {
 		return
 	}
 	usage, err := h.service.Usage(c.Request.Context(), uid)
-	workbenchRespond(c, gin.H{"used_bytes": usage.UsedBytes, "reserved_bytes": usage.ReservedBytes, "storage_bytes": service.WorkbenchStorageLimit, "file_bytes": service.WorkbenchFileLimit, "request_bytes": h.service.RequestLimit()}, err)
+	workbenchRespond(c, gin.H{"used_bytes": usage.UsedBytes, "reserved_bytes": usage.ReservedBytes, "storage_bytes": usage.StorageBytes, "item_reservation_bytes": service.WorkbenchItemReservation, "file_bytes": service.WorkbenchFileLimit, "request_bytes": h.service.RequestLimit()}, err)
 }
 func (h *ImageWorkbenchHandler) Models(c *gin.Context) {
 	uid, ok := workbenchCaller(c)

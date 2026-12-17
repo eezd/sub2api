@@ -1,23 +1,6 @@
 .PHONY: build build-backend build-frontend test test-backend test-frontend test-frontend-critical
 
 FRONTEND_CRITICAL_VITEST := \
-	src/i18n/__tests__/translationSecurity.spec.ts \
-	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
-	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
-	src/api/__tests__/admin.accounts.grokModelDiagnostics.spec.ts \
-	src/components/account/__tests__/GrokModelDiagnosticsPanel.spec.ts \
-	src/components/account/__tests__/EditAccountModal.grokUpstream.spec.ts \
-	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
-	src/components/keys/__tests__/UseKeyModal.spec.ts \
-	src/views/admin/__tests__/ProfitOperationsView.spec.ts \
-	src/views/admin/__tests__/UpstreamChannelOperationsView.spec.ts \
-	src/views/admin/__tests__/PrioritySchedulingView.spec.ts \
-	src/views/admin/__tests__/DashboardView.spec.ts \
-	src/api/__tests__/chat.spec.ts \
-	src/utils/__tests__/chatPDF.spec.ts \
-	src/views/user/__tests__/ChatView.spec.ts \
-	src/views/user/__tests__/ImageWorkbenchView.spec.ts \
-	src/components/chat/__tests__/ChatMessage.spec.ts \
 	src/components/common/__tests__/VersionBadge.lifecycle.spec.ts \
 	src/stores/__tests__/newFeatureNotices.spec.ts \
 	src/components/account/__tests__/UpstreamCostGuardCard.spec.ts \
@@ -62,10 +45,12 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/settings/__tests__/AdminAccessKeysSettings.spec.ts \
 	src/components/admin/group/__tests__/GroupAntiDistillationSettings.spec.ts \
 	src/views/admin/__tests__/ChannelsView.modelSync.spec.ts \
+	src/views/admin/__tests__/ChannelsView.webSearchEmulation.spec.ts \
 	src/views/admin/__tests__/channelPricingTransfer.spec.ts \
 	src/views/admin/__tests__/channelPricingBundle.spec.ts \
 	src/views/admin/__tests__/ChannelsView.pricingTransfer.spec.ts \
 	src/components/admin/channel/__tests__/BulkEditChannelDialog.spec.ts \
+	src/components/keys/__tests__/UseKeyModal.spec.ts \
 	src/utils/__tests__/codexQuickConfig.spec.ts \
 	src/utils/__tests__/ccswitchImport.spec.ts \
 	src/components/settings/SmartOpsSidebarSettings.spec.ts \
@@ -135,7 +120,6 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/operations/__tests__/SmartOpsNav.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
 	src/components/layout/__tests__/CustomerNavigation.spec.ts \
-	src/components/layout/__tests__/CustomerSidebarSummary.spec.ts \
 	src/components/layout/__tests__/AppHeader.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.autoBPS.spec.ts \
 	src/components/account/__tests__/EditAccountModal.autoBPS.spec.ts \
@@ -174,6 +158,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/api/__tests__/tokenRefresh.spec.ts \
 	src/api/__tests__/keys.bulkUpdate.spec.ts \
 	src/composables/__tests__/useModelWhitelist.spec.ts \
+	src/components/account/__tests__/ModelWhitelistSelector.spec.ts \
 	src/components/account/__tests__/UpstreamBillingRateCell.spec.ts \
 	src/components/account/__tests__/NewAPIUpstreamConfigDialog.spec.ts \
 	src/components/account/__tests__/OpenAIReferralCell.spec.ts \
@@ -240,6 +225,8 @@ test-backend:
 	@$(MAKE) -C backend test
 
 test-frontend:
+	@pnpm --dir frontend run canvas:build
+	@pnpm --dir frontend/infinite-canvas run test
 	@pnpm --dir frontend run lint:check
 	@pnpm --dir frontend run typecheck
 	@pnpm --dir frontend exec vitest run --maxWorkers=2 --minWorkers=1

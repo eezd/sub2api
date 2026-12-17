@@ -1,13 +1,12 @@
 <template>
   <AppLayout>
-    <div class="flex min-w-0 flex-col gap-4">
-      <header class="flex flex-wrap items-center justify-between gap-3">
+    <div class="flex min-w-0 flex-col gap-4" :class="{ 'fixed inset-0 z-[70] overflow-auto bg-white p-3 dark:bg-dark-900': fullscreen }">
+      <header class="flex flex-wrap items-center gap-3">
+        <button type="button" class="btn btn-secondary ml-auto order-1" :aria-pressed="fullscreen" @click="fullscreen = !fullscreen">{{ t(fullscreen ? 'imageWorkbench.exitFullscreen' : 'imageWorkbench.fullscreen') }}</button>
         <div><h1 class="text-xl font-semibold">{{ t('imageWorkbench.title') }}</h1><p class="mt-1 text-sm text-gray-500">{{ t('imageWorkbench.intro') }}</p></div>
         <button type="button" class="btn btn-secondary" @click="openHistory">{{ t('imageWorkbench.history') }}</button>
       </header>
-      <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
-      <div class="grid min-w-0 gap-4 xl:grid-cols-[360px_minmax(0,1fr)]">
-        <form class="min-w-0 space-y-4 rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900" @submit.prevent="generate">
+      <div class="grid gap-3 md:grid-cols-3" data-testid="workbench-topbar">
           <label class="block text-sm font-medium">{{ t('imageWorkbench.key') }}
             <select v-model="keyID" class="input mt-1 w-full" :disabled="working || loading"><option :value="null">{{ t('imageWorkbench.selectKey') }}</option><option v-for="key in keys" :key="key.id" :value="key.id">{{ key.name }}</option></select>
           </label>
@@ -19,6 +18,15 @@
           </label>
           <p class="text-xs text-gray-500">{{ t('imageWorkbench.modelHint') }}</p>
           <button type="button" class="btn btn-ghost text-xs" :disabled="!keyID || modelsLoading || working" @click="loadModels(protocol)">{{ t('imageWorkbench.refreshModels') }}</button>
+      </div>
+      <div v-if="limits" class="text-sm" data-testid="workspace-capacity">
+        {{ t('imageWorkbench.storage', { used: (limits.used_bytes / 1e6).toFixed(1), reserved: (limits.reserved_bytes / 1e6).toFixed(1), limit: (limits.storage_bytes / 1e6).toFixed(1) }) }}
+        <p v-if="overQuota" role="status" class="text-amber-700 dark:text-amber-300">{{ t('imageWorkbench.canvas.overQuota') }}</p>
+      </div>
+      <CanvasWorkspace ref="canvas" :can-add="canAdd" @reference="referenceFromCanvas" @changed="refreshLimits" />
+      <p v-if="error" role="alert" class="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }}</p>
+      <div class="grid min-w-0 gap-4 xl:grid-cols-[360px_minmax(0,1fr)]">
+        <form class="min-w-0 space-y-4 rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900" @submit.prevent="generate">
           <label class="block text-sm font-medium">{{ t('imageWorkbench.prompt') }}<textarea v-model="prompt" data-testid="image-prompt" class="input mt-1 w-full resize-y" rows="5" maxlength="8000" :placeholder="t('imageWorkbench.promptPlaceholder')" :disabled="working" /></label>
           <div v-if="protocol === 'images'" class="grid grid-cols-2 gap-3">
             <label class="text-sm">{{ t('imageWorkbench.size') }}<select v-model="size" class="input mt-1 w-full"><option value="auto">{{ t('imageWorkbench.auto') }}</option><option value="1024x1024">1024 × 1024</option><option value="1536x1024">1536 × 1024</option><option value="1024x1536">1024 × 1536</option></select></label>
@@ -30,19 +38,20 @@
           </div>
           <label class="block text-sm">{{ t('imageWorkbench.count') }}<select v-model.number="count" class="input mt-1 w-full"><option v-for="n in 4" :key="n" :value="n">{{ n }}</option></select></label>
           <section class="rounded-lg border border-dashed border-gray-300 p-3 dark:border-dark-600" @dragover.prevent @drop.prevent="dropFiles" @paste="pasteFiles">
-            <div class="flex items-center justify-between gap-2"><span class="text-sm font-medium">{{ t('imageWorkbench.references') }} · {{ references.length }}/5</span><label class="btn btn-ghost cursor-pointer px-2 text-sm" :class="{ 'pointer-events-none opacity-50': working || references.length >= 5 }">{{ t('imageWorkbench.upload') }}<input ref="fileInput" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" multiple :disabled="working || references.length >= 5" @change="selectFiles" /></label></div>
+            <div class="flex items-center justify-between gap-2"><span class="text-sm font-medium">{{ t('imageWorkbench.references') }} · {{ references.length }}/5</span><label class="btn btn-ghost cursor-pointer px-2 text-sm" :class="{ 'pointer-events-none opacity-50': working || references.length >= 5 || !canAdd }">{{ t('imageWorkbench.upload') }}<input ref="fileInput" class="sr-only" type="file" accept="image/png,image/jpeg,image/webp" multiple :disabled="working || references.length >= 5 || !canAdd" @change="selectFiles" /></label></div>
             <p class="mt-1 text-xs text-gray-500">{{ t('imageWorkbench.referenceHint') }}</p>
-            <div class="mt-2 grid grid-cols-3 gap-2"><div v-for="a in references" :key="a.id" class="relative min-w-0"><img v-if="previews[a.id]" :src="previews[a.id]" :alt="a.filename" class="h-20 w-full rounded-lg object-cover" /><span v-else class="block h-20 truncate text-xs">{{ a.filename }}</span><button type="button" class="absolute right-0 top-0 rounded bg-black/60 px-1.5 text-white" :aria-label="t('imageWorkbench.removeReference')" :disabled="working" @click="removeReference(a)">×</button></div></div>
+            <div class="mt-2 grid grid-cols-3 gap-2"><div v-for="a in references" :key="a.id" class="relative min-w-0"><img v-if="previews[a.id]" :src="previews[a.id]" :alt="a.filename" class="h-20 w-full rounded-lg object-cover" /><span v-else class="block h-20 truncate text-xs">{{ a.filename }}</span><button type="button" class="btn btn-ghost text-xs" :disabled="!canAdd" @click="canvas?.addAsset(a.id)">{{ t('imageWorkbench.canvas.add') }}</button><button type="button" class="absolute right-0 top-0 rounded bg-black/60 px-1.5 text-white" :aria-label="t('imageWorkbench.removeReference')" :disabled="working" @click="removeReference(a)">×</button></div></div>
           </section>
           <section v-if="unusedDrafts.length" class="space-y-2 text-xs">
             <p class="font-medium">{{ t('imageWorkbench.unusedDrafts') }}</p>
             <div v-for="a in unusedDrafts" :key="a.id" class="flex min-w-0 items-center gap-2">
               <span class="min-w-0 flex-1 truncate">{{ a.filename }} · {{ (a.size / 1e6).toFixed(1) }} MB</span>
+              <button type="button" class="text-primary-600" :disabled="!canAdd" @click="canvas?.addAsset(a.id)">{{ t('imageWorkbench.canvas.add') }}</button>
               <button type="button" class="text-primary-600" :disabled="working || references.length >= 5" @click="addDraftReference(a)">{{ t('imageWorkbench.add') }}</button>
-              <button type="button" class="text-red-600" :disabled="working" @click="removeReference(a)">{{ t('imageWorkbench.deleteDraft') }}</button>
+              <button type="button" class="text-red-600" :disabled="working" @click="deleteDraft(a)">{{ t('imageWorkbench.deleteDraft') }}</button>
             </div>
           </section>
-          <div v-if="limits" class="text-xs text-gray-500"><p>{{ t('imageWorkbench.storage', { used: (limits.used_bytes / 1e6).toFixed(1), reserved: (limits.reserved_bytes / 1e6).toFixed(1) }) }}</p><p class="mt-1">{{ t('imageWorkbench.reserveHint', { size: (count * fileLimit / 1e6).toFixed(1) }) }}</p></div>
+          <div v-if="limits" class="text-xs text-gray-500"><p>{{ t('imageWorkbench.storage', { used: (limits.used_bytes / 1e6).toFixed(1), reserved: (limits.reserved_bytes / 1e6).toFixed(1), limit: (limits.storage_bytes / 1e6).toFixed(1) }) }}</p><p class="mt-1">{{ t('imageWorkbench.reserveHint', { size: (count * fileLimit / 1e6).toFixed(1) }) }}</p></div>
           <button type="submit" data-testid="image-generate" class="btn btn-primary w-full" :disabled="!canGenerate">{{ working ? t('imageWorkbench.processing') : running ? t('imageWorkbench.running') : t('imageWorkbench.generate') }}</button>
           <button v-if="uncertainInput" type="button" class="btn btn-secondary w-full" :disabled="working" @click="resubmit">{{ t('imageWorkbench.checkSubmission') }}</button>
           <p class="text-xs text-gray-500">{{ t('imageWorkbench.billingNotice') }}</p>
@@ -57,15 +66,15 @@
               <article v-for="item in job.items" :key="item.position" class="min-w-0 overflow-hidden rounded-lg border border-gray-200 dark:border-dark-700">
                 <button v-if="item.asset_id && previews[item.asset_id]" type="button" class="block w-full bg-gray-50 dark:bg-dark-800" @click="previewID = item.asset_id"><img :src="previews[item.asset_id]" :alt="t('imageWorkbench.resultAlt', { n: item.position + 1 })" class="max-h-96 w-full object-contain" /></button>
                 <div v-else class="flex min-h-48 items-center justify-center bg-gray-50 px-4 py-8 text-center text-sm dark:bg-dark-800"><span v-if="item.status === 'pending'" class="animate-pulse text-gray-500">{{ t('imageWorkbench.waiting') }}</span><span v-else class="break-words text-red-600 dark:text-red-300">{{ item.error || t(`imageWorkbench.status.${item.status}`) }}</span></div>
-                <div class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"><span>{{ (item.duration_ms / 1000).toFixed(1) }}s</span><div v-if="item.asset_id" class="flex gap-2"><button type="button" class="btn btn-ghost px-2 py-1 text-xs" @click="download(item.asset_id)">{{ t('imageWorkbench.download') }}</button><button type="button" class="btn btn-ghost px-2 py-1 text-xs" :disabled="working || references.length >= 5" @click="addResultReference(item.asset_id)">{{ t('imageWorkbench.useReference') }}</button></div></div>
+                <div class="flex flex-wrap items-center justify-between gap-2 p-3 text-xs"><span>{{ (item.duration_ms / 1000).toFixed(1) }}s</span><div v-if="item.asset_id" class="flex gap-2"><button type="button" class="btn btn-ghost px-2 py-1 text-xs" :disabled="!canAdd" @click="canvas?.addAsset(item.asset_id)">{{ t('imageWorkbench.canvas.add') }}</button><button type="button" class="btn btn-ghost px-2 py-1 text-xs" @click="download(item.asset_id)">{{ t('imageWorkbench.download') }}</button><button type="button" class="btn btn-ghost px-2 py-1 text-xs" :disabled="working || references.length >= 5" @click="addResultReference(item.asset_id)">{{ t('imageWorkbench.useReference') }}</button></div></div>
               </article>
             </div>
           </template>
         </section>
       </div>
     </div>
-    <div v-if="historyOpen" class="fixed inset-0 z-50 flex justify-end bg-black/40" @click.self="historyOpen = false"><section class="flex h-full w-full max-w-md flex-col bg-white p-4 shadow-xl dark:bg-dark-900" role="dialog" aria-modal="true" :aria-label="t('imageWorkbench.history')"><header class="flex items-center justify-between"><h2 class="font-semibold">{{ t('imageWorkbench.history') }}</h2><button type="button" class="btn btn-ghost" :aria-label="t('imageWorkbench.close')" @click="historyOpen = false">×</button></header><div class="mt-3 flex-1 space-y-2 overflow-y-auto"><div v-for="j in history" :key="j.id" class="rounded-lg border border-gray-200 p-3 dark:border-dark-700"><button type="button" class="w-full text-left" @click="selectJob(j.id)"><p class="truncate text-sm">{{ j.input.prompt }}</p><p class="mt-1 text-xs text-gray-500">{{ j.input.model }} · {{ t(`imageWorkbench.status.${j.status}`) }}</p><p class="mt-1 text-xs text-gray-400">{{ new Date(j.created_at).toLocaleString() }}</p></button><button v-if="j.status !== 'running'" type="button" class="mt-2 text-xs text-red-600 dark:text-red-400" :disabled="working || !!uncertainInput" @click="deleteJob(j)">{{ j.deleting ? t('imageWorkbench.retryDelete') : t('imageWorkbench.delete') }}</button></div><p v-if="!history.length" class="py-8 text-center text-sm text-gray-500">{{ t('imageWorkbench.noHistory') }}</p><button v-if="hasMore" type="button" class="btn btn-secondary w-full" :disabled="loadingHistory" @click="moreHistory">{{ t('imageWorkbench.more') }}</button></div></section></div>
-    <div v-if="previewID && previews[previewID]" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" :aria-label="t('imageWorkbench.preview')" @click.self="previewID = ''"><button type="button" class="absolute right-4 top-4 rounded-lg bg-white/20 px-3 py-2 text-white" :aria-label="t('imageWorkbench.close')" @click="previewID = ''">×</button><img :src="previews[previewID]" :alt="t('imageWorkbench.preview')" class="max-h-[90dvh] max-w-full object-contain" /></div>
+    <div v-if="historyOpen" class="fixed inset-0 z-[80] flex justify-end bg-black/40" @click.self="historyOpen = false"><section class="flex h-full w-full max-w-md flex-col bg-white p-4 shadow-xl dark:bg-dark-900" role="dialog" aria-modal="true" :aria-label="t('imageWorkbench.history')"><header class="flex items-center justify-between"><h2 class="font-semibold">{{ t('imageWorkbench.history') }}</h2><button type="button" class="btn btn-ghost" :aria-label="t('imageWorkbench.close')" @click="historyOpen = false">×</button></header><div class="mt-3 flex-1 space-y-2 overflow-y-auto"><div v-for="j in history" :key="j.id" class="rounded-lg border border-gray-200 p-3 dark:border-dark-700"><button type="button" class="w-full text-left" @click="selectJob(j.id)"><p class="truncate text-sm">{{ j.input.prompt }}</p><p class="mt-1 text-xs text-gray-500">{{ j.input.model }} · {{ t(`imageWorkbench.status.${j.status}`) }}</p><p class="mt-1 text-xs text-gray-400">{{ new Date(j.created_at).toLocaleString() }}</p></button><button v-if="j.status !== 'running'" type="button" class="mt-2 text-xs text-red-600 dark:text-red-400" :disabled="working || !!uncertainInput" @click="deleteJob(j)">{{ j.deleting ? t('imageWorkbench.retryDelete') : t('imageWorkbench.delete') }}</button></div><p v-if="!history.length" class="py-8 text-center text-sm text-gray-500">{{ t('imageWorkbench.noHistory') }}</p><button v-if="hasMore" type="button" class="btn btn-secondary w-full" :disabled="loadingHistory" @click="moreHistory">{{ t('imageWorkbench.more') }}</button></div></section></div>
+    <div v-if="previewID && previews[previewID]" class="fixed inset-0 z-[90] flex items-center justify-center bg-black/90 p-4" role="dialog" aria-modal="true" :aria-label="t('imageWorkbench.preview')" @click.self="previewID = ''"><button type="button" class="absolute right-4 top-4 rounded-lg bg-white/20 px-3 py-2 text-white" :aria-label="t('imageWorkbench.close')" @click="previewID = ''">×</button><img :src="previews[previewID]" :alt="t('imageWorkbench.preview')" class="max-h-[90dvh] max-w-full object-contain" /></div>
   </AppLayout>
 </template>
 
@@ -74,11 +83,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
-import * as keysAPI from '@/api/keys'
+import CanvasWorkspace from '@/components/image-workbench/CanvasWorkspace.vue'
 import { useModelSelectionPreference } from '@/composables/useModelSelectionPreference'
 import { imageWorkbenchAPI as api, type WorkbenchAsset, type WorkbenchInput, type WorkbenchJob, type WorkbenchLimits, type WorkbenchProtocol } from '@/api/imageWorkbench'
 
 const { t } = useI18n()
+const fullscreen = ref(false)
+const canvas = ref<InstanceType<typeof CanvasWorkspace> | null>(null)
 const keys = ref<{ id: number; name: string }[]>([]), keyID = ref<number | null>(null)
 const protocol = ref<WorkbenchProtocol>('images'), nativeGemini = ref(false), models = ref<string[]>([]), model = ref(''), modelsLoading = ref(false)
 const prompt = ref(''), count = ref(1), size = ref('auto'), quality = ref('auto'), ratio = ref('auto'), resolution = ref('auto')
@@ -88,9 +99,28 @@ const limits = ref<WorkbenchLimits | null>(null), error = ref(''), working = ref
 const fileInput = ref<HTMLInputElement | null>(null)
 const ratios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
 const fileLimit = 20 * 1024 * 1024
+const overQuota = computed(() => !!limits.value && limits.value.used_bytes + limits.value.reserved_bytes > limits.value.storage_bytes)
+const canAdd = computed(() => !!limits.value && limits.value.used_bytes + limits.value.reserved_bytes < limits.value.storage_bytes)
+async function refreshLimits() { try { limits.value = await api.limits() } catch (err) { showError(err) } }
+async function referenceFromCanvas(id: string) {
+  if (working.value || references.value.some(a => a.id === id)) return
+  if (references.value.length >= 5) { error.value = t('imageWorkbench.referenceCount'); return }
+  working.value = true
+  try { const asset = await api.assetInfo(id); if (!disposed) { references.value.push(asset); await loadPreview(asset) } } catch (err) { showError(err) } finally { working.value = false }
+}
 const running = computed(() => history.value.some(j => j.status === 'running') || job.value?.status === 'running')
 const unusedDrafts = computed(() => drafts.value.filter(a => !references.value.some(r => r.id === a.id)))
-const canGenerate = computed(() => !working.value && !loading.value && !modelsLoading.value && !running.value && !uncertainInput.value && !!keyID.value && models.value.includes(model.value) && !!prompt.value.trim() && !!limits.value && limits.value.used_bytes + limits.value.reserved_bytes + count.value * fileLimit <= limits.value.storage_bytes)
+const estimatedReservation = computed(() => {
+ if(!limits.value)return Number.MAX_SAFE_INTEGER
+ let inputBytes=0
+ try{
+  const raw=JSON.stringify(input()).replace(/[<>&\u2028\u2029]/g, char => ({'<':'\\u003c','>':'\\u003e','&':'\\u0026','\u2028':'\\u2028','\u2029':'\\u2029'}[char]!))
+  inputBytes=new TextEncoder().encode(raw).length
+ }catch{return Number.MAX_SAFE_INTEGER}
+ const draftReferences=references.value.filter(a=>a.draft).length
+ return inputBytes>limits.value.request_bytes?Number.MAX_SAFE_INTEGER:count.value*limits.value.item_reservation_bytes+inputBytes+draftReferences
+})
+const canGenerate = computed(() => !working.value && !loading.value && !modelsLoading.value && !running.value && !uncertainInput.value && !!keyID.value && models.value.includes(model.value) && !!prompt.value.trim() && !!limits.value && limits.value.used_bytes + limits.value.reserved_bytes + estimatedReservation.value <= limits.value.storage_bytes)
 let disposed = false, page = 1, modelVersion = 0, detailVersion = 0, polling = false
 let poll: ReturnType<typeof setInterval> | undefined, modelController: AbortController | undefined
 const loadingPreviews = new Set<string>()
@@ -146,7 +176,7 @@ async function selectJob(id: string) {
   catch (err) { if (!disposed) showError(err) }
 }
 async function uploadFiles(files: File[]) {
-  if (working.value || files.length === 0) return
+  if (working.value || files.length === 0 || !canAdd.value) return
   if (references.value.length + files.length > 5) { error.value = t('imageWorkbench.referenceCount'); return }
   working.value = true; error.value = ''
   try {
@@ -161,11 +191,14 @@ function closeDialog(event: KeyboardEvent) { if (event.key === 'Escape') { previ
 function selectFiles(event: Event) { void uploadFiles(Array.from((event.target as HTMLInputElement).files ?? [])) }
 function dropFiles(event: DragEvent) { void uploadFiles(Array.from(event.dataTransfer?.files ?? [])) }
 function pasteFiles(event: ClipboardEvent) { const files = Array.from(event.clipboardData?.files ?? []); if (files.length) { event.preventDefault(); void uploadFiles(files) } }
-async function removeReference(a: WorkbenchAsset) {
-  working.value = true
-  try { if (a.draft) { await api.removeAsset(a.id); drafts.value = drafts.value.filter(x => x.id !== a.id) }
-    references.value = references.value.filter(x => x.id !== a.id); prunePreviews(); limits.value = await api.limits() }
-  catch (err) { showError(err) } finally { working.value = false }
+async function deleteDraft(a: WorkbenchAsset) {
+ if(working.value)return
+ working.value=true
+ try {await api.removeAsset(a.id);drafts.value=drafts.value.filter(x=>x.id!==a.id);references.value=references.value.filter(x=>x.id!==a.id);prunePreviews();limits.value=await api.limits()}
+ catch(err){showError(err)}finally{working.value=false}
+}
+function removeReference(a: WorkbenchAsset) {
+ references.value = references.value.filter(x => x.id !== a.id); prunePreviews()
 }
 async function addDraftReference(a: WorkbenchAsset) {
   if (references.value.length >= 5 || references.value.some(r => r.id === a.id)) return
@@ -245,8 +278,7 @@ async function pollJobs() {
 onMounted(async () => {
   window.addEventListener('keydown', closeDialog)
   try {
-    const all: { id: number; name: string }[] = []
-    for (let n = 1; ; n++) { const data = await keysAPI.list(n, 100, { status: 'active' }); all.push(...data.items.filter(k => k.status === 'active').map(k => ({ id: k.id, name: k.name }))); if (n >= data.pages) break }
+    const all = await api.keys()
     if (disposed) return
     keys.value = all
     const saved = selectionPreference.load()
@@ -255,7 +287,7 @@ onMounted(async () => {
       await nextTick()
       await loadModels(saved.protocol)
     }
-    limits.value = await api.limits(); drafts.value = await api.drafts(); references.value = drafts.value.slice(0, 5)
+    limits.value = await api.limits(); drafts.value = await api.drafts(); references.value = []
     await refreshHistory(); await Promise.all(references.value.map(loadPreview))
     const current = history.value.find(j => j.status === 'running') ?? history.value[0]
     if (current) await selectJob(current.id)

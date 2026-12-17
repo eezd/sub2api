@@ -6,10 +6,6 @@
 
 旧「凭证守护」页面、巡检、自愈和手动操作已移除。凭证运营继续管理逐账号的加密登录资料、巡检、重登预算和 Worker 任务。
 
-原贡献中使用“凭证守护 V2”作为名称，但该功能不是凭证守护的版本升级或替代。本次统一用户可见名称；页面 URL、API、数据库和内部 `TokenGuardV2` 标识保留兼容，历史截图记录的是更名前界面。
-
-[图标对照预览](https://github.com/eezd/sub2api/blob/297e9201a2f6d6fe70073b370a5b71f49579accf/docs/screenshots/credential-operations/icon-preview.png)：使用实际 `Icon.vue` 组件与中英文文案在隔离预览页渲染，覆盖 16 / 24 / 32 / 64 px、深浅色；仅验证图标，不代表完整页面或后端联调。
-
 「重登服务」配置用于 2FA 首次登录及 Session Studio，保存 HTTPS 地址与额外请求头。后台由独立 `OpenAIReloginService` 提供；未保存新配置时只兼容读取旧配置中的地址和请求头，不导入旧密码或启用旧巡检。保存后使用独立的 `openai_relogin_service_config`。详见 [移除说明](smart-ops-retirement.md)。
 
 ## 使用与默认行为

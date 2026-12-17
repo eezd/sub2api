@@ -5,20 +5,19 @@ import type { WorkbenchInput, WorkbenchJob } from '@/api/imageWorkbench'
 
 const mocks = vi.hoisted(() => ({
   keys: vi.fn(), limits: vi.fn(), models: vi.fn(), list: vi.fn(), get: vi.fn(), submit: vi.fn(),
-  cancel: vi.fn(), remove: vi.fn(), drafts: vi.fn(), upload: vi.fn(), download: vi.fn(), removeAsset: vi.fn(), auth: { user: { id: 1 } }
+  cancel: vi.fn(), remove: vi.fn(), drafts: vi.fn(), upload: vi.fn(), download: vi.fn(), removeAsset: vi.fn(), assetInfo: vi.fn(), auth: { user: { id: 1 } }
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
-vi.mock('@/api/keys', () => ({ list: mocks.keys }))
 vi.mock('@/api/imageWorkbench', () => ({ imageWorkbenchAPI: mocks }))
 vi.mock('vue-i18n', async () => ({ ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')), useI18n: () => ({ t: (key: string) => key }) }))
-const options = { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } } }
+const options = { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, CanvasWorkspace: true } } }
 const wrappers: ReturnType<typeof mount>[] = []
 const job = (input: WorkbenchInput): WorkbenchJob => ({ id: 'job-1', api_key_id: input.api_key_id, input, status: 'running', deleting: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [{ position: 0, status: 'pending', asset_id: null, error: '', duration_ms: 0 }], assets: [] })
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear(); mocks.auth.user.id = 1
-  mocks.keys.mockResolvedValue({ items: [{ id: 1, name: 'own key', status: 'active' }], pages: 1 })
-  mocks.limits.mockResolvedValue({ used_bytes: 0, reserved_bytes: 0, storage_bytes: 100000000, file_bytes: 20971520, request_bytes: 100000000 })
+  mocks.keys.mockResolvedValue([{ id: 1, name: 'own key' }])
+  mocks.limits.mockResolvedValue({ used_bytes: 0, reserved_bytes: 0, storage_bytes: 100000000, file_bytes: 20971520, request_bytes: 100000000, item_reservation_bytes: 20975616 })
   mocks.models.mockResolvedValue({ ids: ['test-image'], protocol: 'images', native_gemini_available: true })
   mocks.list.mockResolvedValue([]); mocks.drafts.mockResolvedValue([])
   mocks.download.mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
@@ -34,6 +33,31 @@ async function ready() {
   return wrapper
 }
 describe('Image workbench', () => {
+  it('uses the workbench key list and blocks additions when over quota', async () => {
+    mocks.limits.mockResolvedValue({ used_bytes: 101, reserved_bytes: 0, storage_bytes: 100, file_bytes: 20971520, request_bytes: 100000000, item_reservation_bytes: 20975616 })
+    const wrapper = await ready()
+    expect(mocks.keys).toHaveBeenCalledOnce()
+    expect(wrapper.get('[data-testid=workbench-topbar]').findAll('select')).toHaveLength(3)
+    expect(wrapper.text()).toContain('imageWorkbench.canvas.overQuota')
+    expect(wrapper.get('input[type=file]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid=image-generate]').attributes('disabled')).toBeDefined()
+  })
+  it('accounts for Go JSON HTML escaping in the storage estimate', async () => {
+    mocks.limits.mockResolvedValue({ used_bytes: 0, reserved_bytes: 0, storage_bytes: 20990000, file_bytes: 20971520, request_bytes: 100000000, item_reservation_bytes: 20975616 })
+    const wrapper = await ready()
+    await wrapper.get('[data-testid=image-prompt]').setValue('&'.repeat(6000))
+    expect(wrapper.get('[data-testid=image-generate]').attributes('disabled')).toBeDefined()
+  })
+
+  it('uses a canvas asset as a generation reference through authenticated metadata', async () => {
+    const wrapper = await ready()
+    mocks.assetInfo.mockResolvedValue({ id: 'canvas-asset', filename: 'canvas.png', mime_type: 'image/png', size: 10, width: 1, height: 1, draft: false })
+    wrapper.findComponent({ name: 'CanvasWorkspace' }).vm.$emit('reference', 'canvas-asset'); await flushPromises()
+    expect(mocks.assetInfo).toHaveBeenCalledWith('canvas-asset'); expect(mocks.download).toHaveBeenCalledWith('canvas-asset')
+    mocks.submit.mockRejectedValue({ status: 400, message: 'validation' })
+    await wrapper.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.submit.mock.calls[0][0].reference_ids).toEqual(['canvas-asset'])
+  })
   it('restores its key, model and Gemini protocol after remounting', async () => {
     mocks.models.mockImplementation(async (_key: number, preferred?: string) => ({ ids: ['test-image'], protocol: preferred ?? 'images', native_gemini_available: true }))
     const first = await ready()
@@ -65,7 +89,7 @@ describe('Image workbench', () => {
     expect(second.findAll('select')[0].element.value).toBe('1')
     expect(second.findAll('select')[2].element.value).toBe('')
     second.unmount(); wrappers.splice(wrappers.indexOf(second), 1)
-    mocks.keys.mockResolvedValue({ items: [], pages: 1 })
+    mocks.keys.mockResolvedValue([])
     const third = mount(View, options); wrappers.push(third); await flushPromises()
     expect(third.findAll('select')[0].element.selectedIndex).toBe(0)
     expect(mocks.submit).not.toHaveBeenCalled()
@@ -108,7 +132,8 @@ describe('Image workbench', () => {
     mocks.drafts.mockResolvedValue(Array.from({ length: 6 }, (_, i) => ({ id: `a${i}`, filename: `reference-${i}.png`, mime_type: 'image/png', size: 100, width: 1, height: 1, draft: true })))
     const wrapper = mount(View, options); wrappers.push(wrapper); await flushPromises()
     expect(wrapper.text()).toContain('reference-5.png')
-    const remove = wrapper.findAll('button').find(b => b.text() === 'imageWorkbench.deleteDraft')
+    const removes = wrapper.findAll('button').filter(b => b.text() === 'imageWorkbench.deleteDraft')
+    const remove=removes.at(-1)!
     await remove!.trigger('click'); await flushPromises()
     expect(mocks.removeAsset).toHaveBeenCalledWith('a5')
     expect(wrapper.text()).not.toContain('reference-5.png')

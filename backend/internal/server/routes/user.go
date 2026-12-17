@@ -146,6 +146,13 @@ func RegisterUserRoutes(
 
 		if h.ImageWorkbench != nil {
 			studio := authenticated.Group("/image-workbench", middleware.RequestBodyLimit(service.WorkbenchRequestLimit))
+			studio.GET("/keys", h.ImageWorkbench.Keys)
+			studio.GET("/canvases", h.ImageWorkbench.Canvases)
+			studio.GET("/canvases/:id", h.ImageWorkbench.Canvas)
+			studio.POST("/canvases", h.ImageWorkbench.SaveCanvas)
+			studio.PUT("/canvases/:id", h.ImageWorkbench.SaveCanvas)
+			studio.DELETE("/canvases/:id", h.ImageWorkbench.DeleteCanvas)
+			studio.GET("/assets/:asset/info", h.ImageWorkbench.AssetInfo)
 			studio.GET("/limits", h.ImageWorkbench.Limits)
 			studio.GET("/models", h.ImageWorkbench.Models)
 			studio.GET("/tasks", h.ImageWorkbench.List)

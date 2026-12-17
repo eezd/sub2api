@@ -17,7 +17,7 @@ func NewImageWorkbenchRepository(db *sql.DB) service.ImageWorkbenchRepository {
 }
 
 const workbenchJobColumns = `id,api_key_id,input,status,deleting,created_at,updated_at`
-const workbenchAssetColumns = `id,filename,mime_type,size,width,height,draft`
+const workbenchAssetColumns = `id,filename,mime_type,size,width,height,draft,storage_backend,object_key,deleting`
 
 func scanWorkbenchJob(row interface{ Scan(...any) error }) (service.WorkbenchJob, error) {
 	j := service.WorkbenchJob{Items: []service.WorkbenchItem{}, Assets: []service.WorkbenchAsset{}}
@@ -34,7 +34,7 @@ func scanWorkbenchJob(row interface{ Scan(...any) error }) (service.WorkbenchJob
 }
 func scanWorkbenchAsset(row interface{ Scan(...any) error }) (service.WorkbenchAsset, error) {
 	var a service.WorkbenchAsset
-	err := row.Scan(&a.ID, &a.Filename, &a.MimeType, &a.Size, &a.Width, &a.Height, &a.Draft)
+	err := row.Scan(&a.ID, &a.Filename, &a.MimeType, &a.Size, &a.Width, &a.Height, &a.Draft, &a.StorageBackend, &a.ObjectKey, &a.Deleting)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = service.ErrWorkbenchNotFound
 	}
@@ -52,7 +52,7 @@ func workbenchUsage(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, uid int64) (service.WorkbenchUsage, error) {
 	var u service.WorkbenchUsage
-	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT SUM(size) FROM image_workbench_assets WHERE user_id=$1),0),COALESCE((SELECT SUM(reserved_bytes) FROM image_workbench_jobs WHERE user_id=$1),0)`, uid).Scan(&u.UsedBytes, &u.ReservedBytes)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT SUM(size+metadata_bytes) FROM image_workbench_assets WHERE user_id=$1),0)+COALESCE((SELECT SUM(logical_bytes) FROM image_workbench_canvases WHERE user_id=$1),0)+COALESCE((SELECT SUM(metadata_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT SUM(reserved_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT storage_bytes FROM image_workbench_quotas WHERE user_id=$1),100000000)`, uid).Scan(&u.UsedBytes, &u.ReservedBytes, &u.StorageBytes)
 	return u, err
 }
 func (r *imageWorkbenchRepository) Usage(ctx context.Context, uid int64) (service.WorkbenchUsage, error) {
@@ -141,8 +141,23 @@ func (r *imageWorkbenchRepository) Asset(ctx context.Context, uid int64, id stri
 	return scanWorkbenchAsset(r.db.QueryRowContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets WHERE id=$1 AND user_id=$2`, id, uid))
 }
 
+func workbenchAssetMetadataBytes(a service.WorkbenchAsset) int64 {
+	raw, _ := json.Marshal(a)
+	return int64(len(raw))
+}
+
+func updateWorkbenchAssetDraft(ctx context.Context, tx *sql.Tx, uid int64, id string, draft bool) error {
+	a, err := scanWorkbenchAsset(tx.QueryRowContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets WHERE id=$1 AND user_id=$2 FOR UPDATE`, id, uid))
+	if err != nil {
+		return err
+	}
+	a.Draft = draft
+	_, err = tx.ExecContext(ctx, `UPDATE image_workbench_assets SET draft=$3,metadata_bytes=$4 WHERE id=$1 AND user_id=$2`, id, uid, draft, workbenchAssetMetadataBytes(a))
+	return err
+}
+
 func insertWorkbenchAsset(ctx context.Context, tx *sql.Tx, uid int64, a service.WorkbenchAsset) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO image_workbench_assets(id,user_id,filename,mime_type,size,width,height,draft) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, a.ID, uid, a.Filename, a.MimeType, a.Size, a.Width, a.Height, a.Draft)
+	_, err := tx.ExecContext(ctx, `INSERT INTO image_workbench_assets(id,user_id,filename,mime_type,size,width,height,draft,storage_backend,object_key,metadata_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, a.ID, uid, a.Filename, a.MimeType, a.Size, a.Width, a.Height, a.Draft, workbenchStorageBackend(a), a.ObjectKey, workbenchAssetMetadataBytes(a))
 	return err
 }
 func (r *imageWorkbenchRepository) AddAsset(ctx context.Context, uid int64, a service.WorkbenchAsset, write func() error) error {
@@ -158,7 +173,7 @@ func (r *imageWorkbenchRepository) AddAsset(ctx context.Context, uid int64, a se
 	if err != nil {
 		return err
 	}
-	if u.UsedBytes+u.ReservedBytes+a.Size > service.WorkbenchStorageLimit {
+	if u.UsedBytes+u.ReservedBytes+a.Size+workbenchAssetMetadataBytes(a) > u.StorageBytes {
 		return service.ErrWorkbenchQuota
 	}
 	if err = insertWorkbenchAsset(ctx, tx, uid, a); err != nil {
@@ -182,16 +197,25 @@ func (r *imageWorkbenchRepository) DeleteAsset(ctx context.Context, uid int64, i
 	if err != nil {
 		return err
 	}
-	if !a.Draft {
+	var referenced bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM image_workbench_canvases WHERE user_id=$1 AND nodes @> $2::jsonb)`, uid, `[{"asset_id":"`+id+`"}]`).Scan(&referenced); err != nil {
+		return err
+	}
+	if !a.Draft || referenced {
 		return service.ErrWorkbenchBusy
+	}
+	// 未确认意图已提交时绝不删除对象。失败的草稿保留在列表，可显式重试。
+	if _, err = tx.ExecContext(ctx, `UPDATE image_workbench_assets SET deleting=true WHERE id=$1 AND user_id=$2`, id, uid); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	if err = remove(a); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM image_workbench_assets WHERE id=$1`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = r.db.ExecContext(ctx, `DELETE FROM image_workbench_assets WHERE id=$1 AND user_id=$2 AND draft AND deleting`, id, uid)
+	return err
 }
 
 func (r *imageWorkbenchRepository) Create(ctx context.Context, uid int64, in service.WorkbenchInput) (service.WorkbenchJob, bool, error) {
@@ -229,7 +253,7 @@ func (r *imageWorkbenchRepository) Create(ctx context.Context, uid int64, in ser
 		return previous, false, service.ErrWorkbenchBusy
 	}
 	var owned bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL)`, in.APIKeyID, uid).Scan(&owned); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM api_keys WHERE id=$1 AND user_id=$2 AND status='active' AND deleted_at IS NULL)`, in.APIKeyID, uid).Scan(&owned); err != nil {
 		return previous, false, err
 	}
 	if !owned {
@@ -239,16 +263,16 @@ func (r *imageWorkbenchRepository) Create(ctx context.Context, uid int64, in ser
 	if err != nil {
 		return previous, false, err
 	}
-	reserve := int64(in.Count) * service.WorkbenchFileLimit
-	if u.UsedBytes+u.ReservedBytes+reserve > service.WorkbenchStorageLimit {
-		return previous, false, service.ErrWorkbenchQuota
-	}
-	id := uuid.NewString()
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return previous, false, err
 	}
-	j, err := scanWorkbenchJob(tx.QueryRowContext(ctx, `INSERT INTO image_workbench_jobs(id,user_id,request_id,api_key_id,input,status,reserved_bytes) VALUES($1,$2,$3,$4,$5,'running',$6) RETURNING `+workbenchJobColumns, id, uid, in.RequestID, in.APIKeyID, raw, reserve))
+	reserve := int64(in.Count) * service.WorkbenchItemReservation
+	if u.UsedBytes+u.ReservedBytes+reserve+int64(len(raw)) > u.StorageBytes {
+		return previous, false, service.ErrWorkbenchQuota
+	}
+	id := uuid.NewString()
+	j, err := scanWorkbenchJob(tx.QueryRowContext(ctx, `INSERT INTO image_workbench_jobs(id,user_id,request_id,api_key_id,input,status,reserved_bytes,metadata_bytes) VALUES($1,$2,$3,$4,$5,'running',$6,$7) RETURNING `+workbenchJobColumns, id, uid, in.RequestID, in.APIKeyID, raw, reserve, len(raw)))
 	if err != nil {
 		return j, false, err
 	}
@@ -259,7 +283,7 @@ func (r *imageWorkbenchRepository) Create(ctx context.Context, uid int64, in ser
 		j.Items = append(j.Items, service.WorkbenchItem{Position: i, Status: "pending"})
 	}
 	for i, aid := range in.ReferenceIDs {
-		a, err := scanWorkbenchAsset(tx.QueryRowContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets WHERE id=$1 AND user_id=$2`, aid, uid))
+		a, err := scanWorkbenchAsset(tx.QueryRowContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets WHERE id=$1 AND user_id=$2 AND NOT deleting`, aid, uid))
 		if err != nil {
 			return j, false, err
 		}
@@ -273,11 +297,21 @@ func (r *imageWorkbenchRepository) Create(ctx context.Context, uid int64, in ser
 		if _, err = tx.ExecContext(ctx, `INSERT INTO image_workbench_references(job_id,asset_id,position) VALUES($1,$2,$3)`, id, aid, i); err != nil {
 			return j, false, err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE image_workbench_assets SET draft=FALSE WHERE id=$1`, aid); err != nil {
+		if err = updateWorkbenchAssetDraft(ctx, tx, uid, aid, false); err != nil {
 			return j, false, err
 		}
 		a.Draft = false
 		j.Assets = append(j.Assets, a)
+	}
+	// 引用转为非草稿时，其逻辑元数据长度也可能增加。
+	if len(in.ReferenceIDs) > 0 {
+		after, err := workbenchUsage(ctx, tx, uid)
+		if err != nil {
+			return j, false, err
+		}
+		if after.UsedBytes+after.ReservedBytes > after.StorageBytes {
+			return j, false, service.ErrWorkbenchQuota
+		}
 	}
 	return j, false, tx.Commit()
 }
@@ -296,7 +330,7 @@ func (r *imageWorkbenchRepository) SaveItem(ctx context.Context, uid int64, id s
 	if err = tx.QueryRowContext(ctx, `SELECT status,reserved_bytes FROM image_workbench_jobs WHERE id=$1 AND user_id=$2 FOR UPDATE`, id, uid).Scan(&status, &reserved); err != nil {
 		return err
 	}
-	if status != "running" || reserved < service.WorkbenchFileLimit {
+	if status != "running" || reserved < service.WorkbenchItemReservation {
 		return service.ErrWorkbenchBusy
 	}
 	var pending string
@@ -307,6 +341,9 @@ func (r *imageWorkbenchRepository) SaveItem(ctx context.Context, uid int64, id s
 		return service.ErrWorkbenchConflict
 	}
 	if asset != nil {
+		if asset.Size+workbenchAssetMetadataBytes(*asset) > service.WorkbenchItemReservation {
+			return service.ErrWorkbenchQuota
+		}
 		if err = insertWorkbenchAsset(ctx, tx, uid, *asset); err != nil {
 			return err
 		}
@@ -317,7 +354,7 @@ func (r *imageWorkbenchRepository) SaveItem(ctx context.Context, uid int64, id s
 	if _, err = tx.ExecContext(ctx, `UPDATE image_workbench_items SET status=$3,asset_id=$4,error=$5,duration_ms=$6 WHERE job_id=$1 AND position=$2`, id, item.Position, item.Status, item.AssetID, item.Error, item.DurationMS); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE image_workbench_jobs SET reserved_bytes=reserved_bytes-$2,updated_at=NOW() WHERE id=$1`, id, service.WorkbenchFileLimit); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE image_workbench_jobs SET reserved_bytes=reserved_bytes-$2,updated_at=NOW() WHERE id=$1`, id, service.WorkbenchItemReservation); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -403,7 +440,7 @@ func (r *imageWorkbenchRepository) Delete(ctx context.Context, uid int64, id str
 	if err = workbenchUserLock(ctx, tx, uid); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets a WHERE a.user_id=$1 AND NOT a.draft AND a.id IN (SELECT asset_id FROM image_workbench_items WHERE job_id=$2 UNION SELECT asset_id FROM image_workbench_references WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_references r WHERE r.asset_id=a.id AND r.job_id<>$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_items i WHERE i.asset_id=a.id AND i.job_id<>$2)`, uid, id)
+	rows, err := tx.QueryContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets a WHERE a.user_id=$1 AND NOT a.draft AND NOT EXISTS(SELECT 1 FROM image_workbench_canvases c WHERE c.user_id=a.user_id AND c.nodes @> jsonb_build_array(jsonb_build_object('asset_id',a.id::text))) AND a.id IN (SELECT asset_id FROM image_workbench_items WHERE job_id=$2 UNION SELECT asset_id FROM image_workbench_references WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_references r WHERE r.asset_id=a.id AND r.job_id<>$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_items i WHERE i.asset_id=a.id AND i.job_id<>$2)`, uid, id)
 	if err != nil {
 		return err
 	}
@@ -434,5 +471,35 @@ func (r *imageWorkbenchRepository) Delete(ctx context.Context, uid int64, id str
 			return err
 		}
 	}
+	rows, err = tx.QueryContext(ctx, `SELECT a.id FROM image_workbench_assets a WHERE a.user_id=$1 AND NOT a.draft AND NOT EXISTS(SELECT 1 FROM image_workbench_items WHERE asset_id=a.id) AND NOT EXISTS(SELECT 1 FROM image_workbench_references WHERE asset_id=a.id)`, uid)
+	if err != nil {
+		return err
+	}
+	var draftIDs []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		draftIDs = append(draftIDs, id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, assetID := range draftIDs {
+		if err = updateWorkbenchAssetDraft(ctx, tx, uid, assetID, true); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func workbenchStorageBackend(a service.WorkbenchAsset) string {
+	if a.StorageBackend == "" {
+		return "local"
+	}
+	return a.StorageBackend
 }

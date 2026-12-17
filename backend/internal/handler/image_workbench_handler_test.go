@@ -5,11 +5,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"github.com/google/uuid"
 	"image"
 	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -36,6 +39,7 @@ func (r *workbenchHandlerRepository) Asset(_ context.Context, uid int64, id stri
 	return r.asset, nil
 }
 func TestWorkbenchPrivateImages(t *testing.T) {
+	t.Setenv("CANVAS_S3_BUCKET", "")
 	t.Setenv("DATA_DIR", t.TempDir())
 	repo := &workbenchHandlerRepository{}
 	svc, err := service.NewImageWorkbenchService(repo, nil, nil, &config.Config{})
@@ -63,7 +67,11 @@ func TestWorkbenchPrivateImages(t *testing.T) {
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	w := httptest.NewRecorder()
 	router(1).ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	repo.asset = service.WorkbenchAsset{ID: uuid.NewString(), Filename: "legacy.png", MimeType: "image/png", Size: int64(imageData.Len()), Width: 2, Height: 2, Draft: true}
+	dir := filepath.Join(os.Getenv("DATA_DIR"), "image-workbench", "1")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, repo.asset.ID), imageData.Bytes(), 0600))
 	for _, tc := range []struct {
 		uid    int64
 		status int

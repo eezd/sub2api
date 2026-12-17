@@ -3,6 +3,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -35,8 +36,10 @@ func TestWorkbenchRepositoryIsolationAndIdempotency(t *testing.T) {
 	require.False(t, existing)
 	u, err := r.Usage(ctx, a)
 	require.NoError(t, err)
-	require.EqualValues(t, 123, u.UsedBytes)
-	require.Equal(t, 2*service.WorkbenchFileLimit, u.ReservedBytes)
+	rawInput, _ := json.Marshal(in)
+	asset.Draft = false // 引用入任务后，元数据中的 true 变为 false。
+	require.EqualValues(t, 123+workbenchAssetMetadataBytes(asset)+int64(len(rawInput)), u.UsedBytes)
+	require.Equal(t, 2*service.WorkbenchItemReservation, u.ReservedBytes)
 	repeated, existing, err := r.Create(ctx, a, in)
 	require.NoError(t, err)
 	require.True(t, existing)
@@ -67,7 +70,7 @@ func TestWorkbenchRepositoryIsolationAndIdempotency(t *testing.T) {
 	u, err = r.Usage(ctx, a)
 	require.NoError(t, err)
 	require.Zero(t, u.ReservedBytes)
-	require.EqualValues(t, 579, u.UsedBytes)
+	require.EqualValues(t, 579+workbenchAssetMetadataBytes(asset)+workbenchAssetMetadataBytes(result)+int64(len(rawInput)), u.UsedBytes)
 	// 新任务引用旧结果时，删除旧任务不能删除共享图片；最后一个引用删除后回收。
 	next := workbenchRepoInput(key)
 	next.ReferenceIDs = []string{result.ID}
@@ -115,12 +118,14 @@ func TestWorkbenchRepositoryQuotaAndRollback(t *testing.T) {
 	require.Equal(t, 1, success)
 	u, err := r.Usage(ctx, a)
 	require.NoError(t, err)
-	require.EqualValues(t, 95_000_000, u.UsedBytes)
+	require.Greater(t, u.UsedBytes, int64(95_000_000))
+	require.Less(t, u.UsedBytes, int64(95_010_000))
+	beforeUsage := u.UsedBytes
 	writeErr := errors.New("磁盘写入失败")
 	require.ErrorIs(t, r.AddAsset(ctx, a, workbenchRepoAsset(1), func() error { return writeErr }), writeErr)
 	u, err = r.Usage(ctx, a)
 	require.NoError(t, err)
-	require.EqualValues(t, 95_000_000, u.UsedBytes)
+	require.Equal(t, beforeUsage, u.UsedBytes)
 }
 func TestWorkbenchRepositoryRestartAndDeletionFailure(t *testing.T) {
 	ctx, _, a, _, key := chatFixture(t)
@@ -150,7 +155,9 @@ func TestWorkbenchRepositoryRestartAndDeletionFailure(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrWorkbenchBusy)
 	u, err = r.Usage(ctx, a)
 	require.NoError(t, err)
-	require.EqualValues(t, 111, u.UsedBytes)
+	rawInput, _ := json.Marshal(in)
+	asset.Draft = false
+	require.EqualValues(t, 111+workbenchAssetMetadataBytes(asset)+int64(len(rawInput)), u.UsedBytes)
 	require.Zero(t, u.ReservedBytes)
 	require.NoError(t, r.Delete(ctx, a, job.ID, func(service.WorkbenchAsset) error { return nil }))
 	_, err = r.Get(ctx, a, job.ID)

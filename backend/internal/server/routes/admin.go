@@ -40,6 +40,10 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
+	if h.ImageWorkbench != nil {
+		admin.GET("/canvas-quotas", h.ImageWorkbench.CanvasQuotas)
+		admin.PUT("/canvas-quotas/:id", h.ImageWorkbench.SetCanvasQuota)
+	}
 	registerQQBotAdminRoutes(admin, h)
 	if h.Subsite != nil {
 		admin.GET("/collaboration/settings", h.Subsite.Settings)
@@ -536,6 +540,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/pelican-question", h.Admin.Account.PreparePelicanQuestion)
 		accounts.POST("/:id/pelican-test", h.Admin.Account.PelicanTest)
 		accounts.POST("/:id/modeltrace-test", h.Admin.Account.ModelTraceTest)
+		accounts.POST("/:id/persistent-probe", h.Admin.Account.PersistentProbe)
 		accounts.POST("/:id/state-probe", h.Admin.Account.StateProbe)
 		accounts.POST("/:id/recover-state", h.Admin.Account.RecoverState)
 		accounts.POST("/:id/refresh", h.Admin.Account.Refresh)
@@ -885,6 +890,7 @@ func registerSystemRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		system.POST("/load-balancer/refresh", h.Admin.System.LoadBalancerRefresh)
 		system.POST("/load-balancer/tasks", h.Admin.System.LoadBalancerAction)
 		system.POST("/load-balancer/tasks/:id/cancel", h.Admin.System.LoadBalancerCancel)
+		system.POST("/load-balancer/tasks/:id/drain-decision", h.Admin.System.LoadBalancerDrainDecision)
 		system.POST("/load-balancer/tasks/:id/reconcile", h.Admin.System.LoadBalancerReconcile)
 		system.GET("/mihomo", h.Admin.System.GetMihomo)
 		system.POST("/mihomo", h.Admin.System.ManageMihomo)
@@ -928,6 +934,12 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		usage.GET("", h.Admin.Usage.List)
 		usage.GET("/stats", h.Admin.Usage.Stats)
+		usage.GET("/discount-preview", h.Admin.Usage.PreviewUsageDiscount)
+		usage.POST("/discount-preview", h.Admin.Usage.PreviewUsageDiscount)
+		usage.GET("/discount-status", h.Admin.Usage.DiscountStatus)
+		usage.PUT("/discount-status", h.Admin.Usage.DiscountStatus)
+		usage.GET("/discount-draft", h.Admin.Usage.DiscountDraft)
+		usage.PUT("/discount-draft", h.Admin.Usage.DiscountDraft)
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
 		usage.GET("/cleanup-tasks", h.Admin.Usage.ListCleanupTasks)

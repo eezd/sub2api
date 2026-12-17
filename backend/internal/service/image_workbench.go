@@ -26,6 +26,7 @@ import (
 const (
 	WorkbenchStorageLimit     int64 = 100_000_000
 	WorkbenchFileLimit        int64 = 20 << 20
+	WorkbenchItemReservation  int64 = WorkbenchFileLimit + 4096
 	WorkbenchRequestLimit     int64 = 100_000_000
 	workbenchExecutionTimeout       = 30 * time.Minute
 )
@@ -33,7 +34,7 @@ const (
 var (
 	ErrWorkbenchNotFound = infraerrors.NotFound("IMAGE_WORKBENCH_NOT_FOUND", "生图任务或图片不存在")
 	ErrWorkbenchBusy     = infraerrors.Conflict("IMAGE_WORKBENCH_BUSY", "已有任务正在生成或资源仍被使用，请稍后重试")
-	ErrWorkbenchQuota    = infraerrors.BadRequest("IMAGE_WORKBENCH_QUOTA", "生图存储空间不足，参考图与生成结果合计最多 100 MB，请先清理历史或参考图")
+	ErrWorkbenchQuota    = infraerrors.BadRequest("IMAGE_WORKBENCH_QUOTA", "工作区存储空间不足，请先清理数据或联系管理员调整容量")
 	ErrWorkbenchConflict = infraerrors.Conflict("IMAGE_WORKBENCH_REQUEST_CONFLICT", "请求标识对应的参数不一致，请刷新后重试")
 )
 
@@ -52,13 +53,16 @@ type WorkbenchInput struct {
 }
 
 type WorkbenchAsset struct {
-	ID       string `json:"id"`
-	Filename string `json:"filename"`
-	MimeType string `json:"mime_type"`
-	Size     int64  `json:"size"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Draft    bool   `json:"draft"`
+	ID             string `json:"id"`
+	Filename       string `json:"filename"`
+	MimeType       string `json:"mime_type"`
+	Size           int64  `json:"size"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Deleting       bool   `json:"-"`
+	Draft          bool   `json:"draft"`
+	StorageBackend string `json:"-"`
+	ObjectKey      string `json:"-"`
 }
 
 type WorkbenchItem struct {
@@ -82,12 +86,14 @@ type WorkbenchJob struct {
 }
 
 type WorkbenchUsage struct {
+	StorageBytes  int64 `json:"storage_bytes"`
 	UsedBytes     int64 `json:"used_bytes"`
 	ReservedBytes int64 `json:"reserved_bytes"`
 }
 
 // 所有读写均按用户隔离，文件回调在配额事务内执行。
 type ImageWorkbenchRepository interface {
+	WorkbenchCanvasRepository
 	Usage(context.Context, int64) (WorkbenchUsage, error)
 	List(context.Context, int64, int) ([]WorkbenchJob, error)
 	Get(context.Context, int64, string) (WorkbenchJob, error)
@@ -103,6 +109,7 @@ type ImageWorkbenchRepository interface {
 }
 
 type ImageWorkbenchService struct {
+	storage      *workbenchObjectStorage
 	repo         ImageWorkbenchRepository
 	keys         *APIKeyService
 	upstream     HTTPUpstream
@@ -127,6 +134,7 @@ func NewImageWorkbenchService(repo ImageWorkbenchRepository, keys *APIKeyService
 		}
 	}
 	s := &ImageWorkbenchService{repo: repo, keys: keys, upstream: upstream, dir: filepath.Join(base, "image-workbench"), requestLimit: limit, cancels: make(map[string]context.CancelFunc)}
+	s.storage = newWorkbenchObjectStorageFromEnv()
 	// 当前单实例部署不接管旧进程的付费请求，启动时明确中断并归还预留空间。
 	if cfg.RunsBackgroundJobs() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -172,25 +180,32 @@ func workbenchImageInfo(data []byte) (string, int, int, error) {
 	return mime, cfg.Width, cfg.Height, nil
 }
 
-func (s *ImageWorkbenchService) writeAsset(uid int64, a WorkbenchAsset, data []byte) error {
-	dir := filepath.Dir(s.assetPath(uid, a.ID))
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("创建生图目录失败: %w", err)
+// 提交确认丢失时，不能把已登记对象当作孤儿删除。查询失败时保留对象供核对。
+func (s *ImageWorkbenchService) cleanupUnregistered(uid int64, a WorkbenchAsset) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := s.repo.Asset(ctx, uid, a.ID)
+	if err == nil {
+		return
 	}
-	if err := os.WriteFile(s.assetPath(uid, a.ID), data, 0600); err != nil {
-		return fmt.Errorf("保存图片失败: %w", err)
+	if !errors.Is(err, ErrWorkbenchNotFound) || s.storage.remove(a) != nil {
+		logger.L().Error("工作区媒体登记或清理结果待核对", zap.String("asset_id", a.ID))
 	}
-	return nil
 }
-
 func (s *ImageWorkbenchService) removeAsset(uid int64, a WorkbenchAsset) error {
+	if a.StorageBackend == "s3" {
+		return s.storage.remove(a)
+	}
 	if err := os.Remove(s.assetPath(uid, a.ID)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("删除图片失败: %w", err)
+		return errors.New("删除旧图片失败")
 	}
 	return nil
 }
 
 func (s *ImageWorkbenchService) Upload(ctx context.Context, uid int64, name string, r io.Reader) (WorkbenchAsset, error) {
+	if s.storage == nil {
+		return WorkbenchAsset{}, ErrWorkbenchStorage
+	}
 	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
 	if name == "." || name == "" || len(name) > 255 || !chatTextValid(name) {
 		return WorkbenchAsset{}, infraerrors.BadRequest("IMAGE_WORKBENCH_FILENAME", "图片名称无效")
@@ -207,19 +222,30 @@ func (s *ImageWorkbenchService) Upload(ctx context.Context, uid int64, name stri
 		return WorkbenchAsset{}, infraerrors.BadRequest("IMAGE_WORKBENCH_FILE_TYPE", err.Error())
 	}
 	a := WorkbenchAsset{ID: uuid.NewString(), Filename: name, MimeType: mime, Size: int64(len(data)), Width: w, Height: h, Draft: true}
-	err = s.repo.AddAsset(ctx, uid, a, func() error { return s.writeAsset(uid, a, data) })
-	if err != nil {
-		if cleanup := s.removeAsset(uid, a); cleanup != nil {
-			return a, fmt.Errorf("登记图片失败: %w；%v", err, cleanup)
-		}
+	a.StorageBackend = "s3"
+	a.ObjectKey = workbenchObjectKey(uid, a.ID)
+	attempted := false
+	err = s.repo.AddAsset(ctx, uid, a, func() error {
+		attempted = true
+		return s.storage.put(a, data)
+	})
+	if err != nil && attempted {
+		s.cleanupUnregistered(uid, a)
 	}
 	return a, err
 }
 
-func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) (WorkbenchAsset, *os.File, error) {
+func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) (WorkbenchAsset, WorkbenchReadSeekCloser, error) {
 	a, err := s.repo.Asset(ctx, uid, id)
 	if err != nil {
 		return a, nil, err
+	}
+	if a.Deleting {
+		return a, nil, infraerrors.Conflict("IMAGE_WORKBENCH_DELETING", "图片正在删除，请稍后重试")
+	}
+	if a.StorageBackend == "s3" {
+		f, err := s.storage.open(a)
+		return a, f, err
 	}
 	f, err := os.Open(s.assetPath(uid, id))
 	return a, f, err
@@ -298,13 +324,16 @@ func (s *ImageWorkbenchService) ownedKey(ctx context.Context, uid, id int64) (*A
 	if err != nil {
 		return nil, err
 	}
-	if key.UserID != uid {
+	if key.UserID != uid || !key.IsActive() || key.IsExpired() {
 		return nil, ErrWorkbenchNotFound
 	}
 	return key, nil
 }
 
 func (s *ImageWorkbenchService) Submit(ctx context.Context, uid int64, in WorkbenchInput, original *http.Request) (WorkbenchJob, bool, error) {
+	if s.storage == nil {
+		return WorkbenchJob{}, false, ErrWorkbenchStorage
+	}
 	if err := validateWorkbenchInput(&in); err != nil {
 		return WorkbenchJob{}, false, err
 	}
@@ -420,6 +449,8 @@ func (s *ImageWorkbenchService) run(ctx context.Context, cancel context.CancelFu
 				resultErr = infoErr
 			} else {
 				a := WorkbenchAsset{ID: uuid.NewString(), Filename: "generated" + extensionForContentType(mime), MimeType: mime, Size: int64(len(data)), Width: w, Height: h, Draft: false}
+				a.StorageBackend = "s3"
+				a.ObjectKey = workbenchObjectKey(uid, a.ID)
 				asset = &a
 				item.Status = "complete"
 				item.AssetID = &a.ID
@@ -431,19 +462,19 @@ func (s *ImageWorkbenchService) run(ctx context.Context, cancel context.CancelFu
 		if resultErr != nil {
 			item.Error = workbenchErrorMessage(resultErr, template.Header.Get("Authorization"))
 		}
-		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		attempted := false
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), workbenchStorageTimeout+10*time.Second)
 		err = s.repo.SaveItem(saveCtx, uid, job.ID, item, asset, func() error {
 			if asset == nil {
 				return nil
 			}
-			return s.writeAsset(uid, *asset, data)
+			attempted = true
+			return s.storage.put(*asset, data)
 		})
 		saveCancel()
 		if err != nil {
-			if asset != nil {
-				if cleanup := s.removeAsset(uid, *asset); cleanup != nil {
-					logger.L().Error("清理未登记生图结果失败", zap.Error(cleanup))
-				}
+			if attempted {
+				s.cleanupUnregistered(uid, *asset)
 			}
 			logger.L().Error("保存生图结果失败", zap.String("task_id", job.ID), zap.Error(err))
 			return

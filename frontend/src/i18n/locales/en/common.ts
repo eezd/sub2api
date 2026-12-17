@@ -76,6 +76,7 @@ export default {
     more: 'More',
     close: 'Close',
     toggleMenu: 'Toggle menu',
+    yesterdaySiteRank: 'Yesterday’s spend: site rank #{rank}',
     userMenu: 'User menu',
     userId: 'User ID',
     copyUserId: 'Copy user ID: {id}',
@@ -190,20 +191,6 @@ export default {
 
   // Navigation
   nav: {
-    chat: 'Chat',
-    imageWorkbench: 'Image Workbench',
-    customerSummary: {
-      knownDayBoundary: 'Calendar day · {timezone} {offset}',
-      title: 'Account summary',
-      balance: 'Balance',
-      today: 'Used today',
-      usage: 'Usage',
-      dayBoundary: 'Calendar day in server statistics timezone (zone not returned)',
-      updated: 'Summary updated {time}',
-      notLoaded: 'Summary not loaded',
-      refresh: 'Refresh spending summary',
-      stale: 'Showing the last successful snapshot; refresh pending.',
-    },
     customerWorkspace: 'Workspace',
     customerTools: 'Connect & tools',
     customerAccount: 'Top-up & billing',
@@ -214,6 +201,8 @@ export default {
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',
+    chat: 'Chat',
+    imageWorkbench: 'Image Workbench',
     batchImage: 'Batch Images',
     usage: 'Usage',
     redeem: 'Redeem',
