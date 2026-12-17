@@ -31,7 +31,8 @@ import (
 
 // forwardAnthropicViaNativeAnthropicEndpoint 将 Anthropic Messages 请求零转换
 // 直通到国产供应商的原生 Anthropic 端点。仅做模型名映射与少量 body 清洗
-// （空文本块 / web-search 历史块），协议本身不转换。
+// （空文本块 / web-search 历史块），协议本身不转换。对 DeepSeek 官方账号补齐
+// tool_use 历史的单个空格占位 thinking 块（thinking 模式下缺 thinking 会被上游 400）。
 func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	ctx context.Context,
 	c *gin.Context,
@@ -44,8 +45,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 
 	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	if originalModel == "" {
-		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
-		return nil, fmt.Errorf("missing model in request")
+		return nil, rejectGatewayRequest(c, writeAnthropicError, "model is required", fmt.Errorf("missing model in request"))
 	}
 	clientStream := gjson.GetBytes(body, "stream").Bool()
 
@@ -62,20 +62,16 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 		body = normalized
 	}
 
-	// 记录客户端请求的推理强度：优先 Claude 协议的 output_config.effort；
-	// 缺失且 thinking 已启用时，按国产 passback-required 模型兜底为 high
-	// （对齐 Anthropic 网关 gateway_handler 的记录语义，避免该路径长期落 NULL）。
-	requestedReasoningEffort := NormalizeClaudeOutputEffort(gjson.GetBytes(body, "output_config.effort").String())
-	reasoningEffort := ApplyThinkingEnabledFallback(
-		requestedReasoningEffort,
-		body,
-		billingModel,
-	)
-
 	// 与 Anthropic 平台 passthrough 相同的 pre-filter：剥离空文本块与上游
-	// 无法接受的 web-search 历史块（GLM/Kimi/DeepSeek 对 server_tool_use 400）。
+	// 无法接受的 web-search 历史块。
 	body = StripEmptyTextBlocks(body)
-	body = FilterWebSearchHistoryBlocks(body, upstreamModel)
+	body = FilterWebSearchHistoryBlocks(body, upstreamModel, account)
+
+	// thinking 模式下 DeepSeek 要求工具续接历史回传 thinking 块；缺失时上游
+	// 自动恢复失败会返回 400。仅对 DeepSeek 官方账号、thinking 启用时生效。
+	if shouldRepairDeepSeekAnthropicThinking(account, body) {
+		body = ensureDeepSeekAnthropicThinkingBlocks(body)
+	}
 
 	logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] account=%d(%s) platform=%s model=%s upstream=%s stream=%v",
 		account.ID, account.Name, account.Platform, originalModel, upstreamModel, clientStream)
@@ -101,9 +97,16 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 		return nil, err
 	}
 
+	reasoningEffort := nativeMessagesUsageEffort(account, forwardedBody, upstreamModel)
 	if err := s.checkAPIKeyLongContextBeforeSend(ctx, c, forwardedBody, upstreamModel); err != nil {
 		return nil, err
 	}
+	// adaptive/anthropic 协议账号的真实出站端点是供应商原生 /v1/messages（非
+	// Responses）。发送前记录实际端点与最终映射模型，404/500 等失败没有
+	// OpenAIForwardResult 时错误日志仍能报告真实值。
+	SetOpsUpstreamEndpoint(c, "/v1/messages")
+	SetOpsUpstreamModel(c, upstreamModel)
+
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -144,10 +147,18 @@ func (s *OpenAIGatewayService) nativeAnthropicTargetURL(account *Account) (strin
 // 连接测试共用。按模型分流的聚合平台（OpenCode、Command Code 等）的基址可能沿用带 /v1
 // 的 Chat Completions 基址，用版本感知拼接避免 /v1/v1/messages；其余供应商朴素拼接。
 func nativeAnthropicMessagesURL(account *Account, validatedBaseURL string) string {
-	if account.routesByModel() {
-		return buildOpenAIEndpointURL(validatedBaseURL, "/v1/messages")
+	return anthropicProtocolEndpointURL(account, validatedBaseURL, "/v1/messages")
+}
+
+// anthropicProtocolEndpointURL 由已校验的 Anthropic 协议基址拼出端点（endpoint 以 "/v1"
+// 开头），OpenAI 族原生 Anthropic 链与 generic 链共用。版本感知拼接：base 已带 /v1 时
+// 不再追加，避免拼出 /v1/v1/messages（按模型分流平台的 Chat Completions base 带 /v1；
+// Ollama Cloud 的 anthropic 默认 base 不带，自定义可能带）；其余供应商朴素拼接。
+func anthropicProtocolEndpointURL(account *Account, validatedBaseURL, endpoint string) string {
+	if account.routesByModel() || account.IsOllamaCloud() || isOllamaCloudOutboundBaseURL(validatedBaseURL) {
+		return buildOpenAIEndpointURL(validatedBaseURL, endpoint)
 	}
-	return strings.TrimRight(validatedBaseURL, "/") + "/v1/messages"
+	return strings.TrimRight(validatedBaseURL, "/") + endpoint
 }
 
 func resolveMappedUpstreamModel(account *Account, body []byte, defaultMappedModel string) string {
@@ -165,6 +176,13 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	targetURL string,
 	sessionBodies ...[]byte,
 ) (*http.Request, []byte, error) {
+	if len(sessionBodies) > 0 {
+		var err error
+		body, err = qwenBridgedMessagesEffort(account, body, sessionBodies[0])
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	// 能力维度 body sanitize：与 Anthropic 平台 passthrough 相同，按 beta
 	// header 决定是否保留 body 中的 beta 能力字段，避免客户端"body 带字段但
 	// header 忘带 token"的 bug 让第三方上游 400。
@@ -184,7 +202,14 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 地址而非 CC/Responses 地址），详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, account.GetAnthropicProtocolBaseURL(), body)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	// Ollama Cloud 请求期定价预检（api_protocol=anthropic 的独立构造器，覆盖
+	// messages / responses / chat_completions 三条 anthropic 原生直通入站）：未定价
+	// 模型在任何上游 I/O 之前显式 400，且 400 已由 helper 写出。
+	if err := s.enforceOllamaCloudRequestPricingPreflight(ctx, c, account, body); err != nil {
+		return nil, nil, err
+	}
+
+	req, err := http.NewRequestWithContext(withOAuth429WireBody(ctx, body), http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -223,12 +248,12 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	applyOpenCodeUpstreamUserAgent(account, targetURL, req.Header)
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
 	filterSonnet55ToolsetBetaHeader(req.Header, body, gjson.GetBytes(body, "model").String())
 	payloads := append([][]byte{body}, sessionBodies...)
 	applyOpenCodeSessionHeader(c, account, targetURL, req.Header, payloads...)
 
-	return req, body, nil
+	return withDeepseekWireFiles(req, account, APIProtocolAnthropic, body), body, nil
 }
 
 // handleNativeAnthropicBufferedResponse 处理非流式原生 Anthropic 响应：
@@ -286,6 +311,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		RequestID:                   resp.Header.Get("x-request-id"),
 		UpstreamHeaders:             resp.Header,
 		Usage:                       claudeUsageToOpenAIUsage(usage),
+		UsageUnavailable:            !anthropicUsageFieldsObserved(gjson.GetBytes(body, "usage")),
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,
@@ -313,6 +339,16 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	reasoningEffort *string,
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
+	result, err := s.relayAnthropicStream(ctx, resp, c, account, originalModel, upstreamModel, startTime, true)
+	if result == nil {
+		return nil, err
+	}
+	return s.nativeAnthropicStreamResult(c, resp, result.usage, result.usageUnavailable, result.firstTokenMs, result.clientDisconnect, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), err
+}
+
+// relayAnthropicStream shares framing, integrity, bounded drain and terminal
+// handling between native Messages and Anthropic API-key passthrough.
+func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, originalModel, upstreamModel string, startTime time.Time, handlePeerReset bool) (*streamingResult, error) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
@@ -340,24 +376,23 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 	}
 
 	w := c.Writer
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		return nil, errors.New("streaming not supported")
-	}
 
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	clientDisconnected := false
-	sawTerminalEvent := false
-	var pendingLines, pendingData []string
-	pendingEventName := ""
-	pendingBytes := 0
+	var pendingLines []string
+	var terminalFrames strings.Builder
+	status := &anthropicCompatStream{body: resp.Body, pump: &anthropicNativeLinePump{}}
+	toolMarkupGuard := newAnthropicTextToolMarkupGuard(c)
 
 	scanner := bufio.NewScanner(resp.Body)
+	scanner.Split(anthropicSSELineSplit())
 	maxLineSize := defaultMaxLineSize
 	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
 		maxLineSize = s.cfg.Gateway.MaxLineSize
 	}
+	status.maxLineSize = maxLineSize
+	defer func() { _ = resp.Body.Close() }()
 	scanBuf := getSSEScannerBuf64K()
 	scanner.Buffer(scanBuf[:0], maxLineSize)
 
@@ -433,120 +468,205 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 		keepaliveTimer.Reset(keepaliveInterval)
 	}
 	inPartialEvent := false
+	clientCtx := ctx
+	if c.Request != nil {
+		clientCtx = c.Request.Context()
+	}
+	clientGone := clientCtx.Done()
+	upstreamGone := ctx.Done()
+	markDisconnected := func() {
+		clientDisconnected = true
+		clientGone = nil
+		upstreamGone = nil
+		if intervalTicker == nil {
+			streamInterval = anthropicCompatDisconnectDrainInterval
+			intervalTicker = time.NewTicker(streamInterval)
+			intervalCh = intervalTicker.C
+		}
+	}
+	defer func() {
+		if intervalTicker != nil {
+			intervalTicker.Stop()
+		}
+	}()
 
-	for {
-		select {
-		case ev, ok := <-events:
-			if !ok {
-				if !clientDisconnected {
-					flusher.Flush()
-				}
-				if !sawTerminalEvent {
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-						fmt.Errorf("stream usage incomplete: missing terminal event")
-				}
-				return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), nil
+	result := func() *streamingResult {
+		return &streamingResult{usageUnavailable: !status.usageSeen, usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}
+	}
+	fail := func() (*streamingResult, error) {
+		status.clientDisconnected = clientDisconnected
+		failure := status.failure()
+		if failure == nil {
+			return result(), nil
+		}
+		if !clientDisconnected {
+			if status.upstreamErrPayload != "" {
+				return result(), writeNativeAnthropicSemanticFailure(c, []byte(status.upstreamErrPayload), originalModel)
 			}
-			if ev.err != nil {
-				if sawTerminalEvent {
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), nil
-				}
-				if clientDisconnected {
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-						fmt.Errorf("stream usage incomplete after disconnect: %w", ev.err)
-				}
-				if resetErr, handled := handleOpenAIHTTP2PeerReset(c, account, resp.Header.Get("x-request-id"), ev.err); handled {
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), resetErr
-				}
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-						fmt.Errorf("stream usage incomplete: %w", ev.err)
-				}
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), ev.err
-				}
-				return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-					fmt.Errorf("stream read error: %w", ev.err)
+			payload, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": failure.errType, "message": failure.message}})
+			if errors.Is(failure.err, errAnthropicToolCallMarkupAsText) {
+				MarkOpsStreamFailure(c, failure.errType, failure.errType, failure.message, http.StatusBadGateway)
 			}
-
-			line := ev.line
-			if data, ok := extractAnthropicSSEDataLine(line); ok {
-				trimmed := strings.TrimSpace(data)
-				observer.ObserveAnthropic([]byte(trimmed))
-				if firstTokenMs == nil && trimmed != "" && trimmed != "[DONE]" {
+			MarkOpsStreamError(c, failure.errType, failure.message, http.StatusBadGateway)
+			MarkResponseCommitted(c)
+			_, deliveryErr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", payload)
+			if deliveryErr == nil {
+				deliveryErr = FlushGatewayResponse(w)
+			}
+			if deliveryErr != nil {
+				markDisconnected()
+				return result(), errors.Join(failure.err, fmt.Errorf("stream usage incomplete: client disconnected: %w", deliveryErr))
+			}
+		}
+		return result(), failure.err
+	}
+	consume := func(line string) bool {
+		name, payload, ready, err := status.frame.line(line, maxLineSize)
+		if err != nil {
+			status.readErr = err
+			return false
+		}
+		pendingLines = append(pendingLines, line)
+		if line != "" {
+			return true
+		}
+		raw := strings.Join(pendingLines, "\n") + "\n"
+		pendingLines = pendingLines[:0]
+		if strings.TrimSpace(payload) == "[DONE]" {
+			return true
+		}
+		if !ready && knownAnthropicStreamEvent(name) {
+			return true
+		}
+		if ready {
+			event, known := status.decodeFrame(name, payload)
+			if status.protocolFailure != "" {
+				return false
+			}
+			if known {
+				if jsonStringMayContain(payload, `"model"`) {
+					observer.ObserveAnthropic([]byte(payload))
+				}
+				status.observe(&event, payload)
+				parseSSEUsagePassthrough(payload, usage)
+				if model := compositeClientModel(ctx, ""); model != "" && event.Type == "message_start" && gjson.Get(payload, "message.model").Exists() {
+					if rewritten, err := sjson.Set(payload, "message.model", model); err == nil {
+						var compact bytes.Buffer
+						if json.Compact(&compact, []byte(rewritten)) == nil {
+							raw = "event: message_start\ndata: " + compact.String() + "\n\n"
+						}
+					}
+				}
+				if firstTokenMs == nil && status.semanticContent {
 					ms := int(time.Since(startTime).Milliseconds())
 					firstTokenMs = &ms
 				}
-				parseSSEUsagePassthrough(data, usage)
-				pendingData = append(pendingData, data)
-			} else if eventName, ok := extractOpenAISSEEventLine(line); ok {
-				pendingEventName = eventName
-			}
-			// Relay only complete SSE events. A trailing event name or even
-			// valid JSON without its delimiter cannot establish completion or
-			// leave a partial frame in front of a locally generated reset error.
-			pendingLines = append(pendingLines, line)
-			pendingBytes += len(line) + 1
-			if pendingBytes > maxLineSize {
-				return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-					fmt.Errorf("stream event exceeds size limit")
-			}
-			inPartialEvent = line != ""
-			if line != "" {
-				continue
-			}
-			payload := strings.Join(pendingData, "\n")
-			eventType := gjson.Get(payload, "type").String()
-			validTerminal := gjson.Valid(payload) && eventType == "message_stop" && (pendingEventName == "" || pendingEventName == "message_stop")
-			if (pendingEventName == "message_stop" || eventType == "message_stop") && !validTerminal {
-				// Do not let an invalid terminal-shaped event stop the client
-				// before it can receive the subsequent transport failure.
-				pendingLines, pendingData, pendingEventName, pendingBytes = nil, nil, "", 0
-				continue
-			}
-			if gjson.Valid(payload) {
-				if validTerminal {
-					sawTerminalEvent = true
+				if event.Type == "error" {
+					return false
 				}
-				if !sawTerminalEvent && gjson.Get(payload, "error").IsObject() && (eventType == "error" || pendingEventName == "error") {
-					// Preserve a complete upstream rejection before any later
-					// transport failure; emit exactly one Anthropic error terminal.
-					c.Writer.WriteHeaderNow()
-					semanticErr := writeNativeAnthropicSemanticFailure(c, []byte(payload), originalModel)
-					return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime), semanticErr
+				if toolMarkupGuard.needsInspection(event.Type) {
+					var object map[string]any
+					if err := json.Unmarshal([]byte(payload), &object); err != nil {
+						status.protocolFailure = "invalid Anthropic event JSON"
+						return false
+					}
+					frames, err := toolMarkupGuard.filter(object, []string{raw})
+					if err != nil {
+						status.readErr = err
+						return false
+					}
+					raw = strings.Join(frames, "")
+					if raw == "" {
+						return true
+					}
+				}
+				if event.Type == "message_stop" || (event.Type == "message_delta" && event.Delta != nil && event.Delta.StopReason != "") {
+					if len(raw) > 2*maxLineSize-terminalFrames.Len() {
+						status.readErr = errAnthropicSSEFrameTooLarge
+						return false
+					}
+					_, _ = terminalFrames.WriteString(raw)
+					return true
 				}
 			}
+		}
+		if !clientDisconnected {
+			if _, err := io.WriteString(w, reverseToolNamesIfPresentString(c, raw)); err != nil {
+				markDisconnected()
+			} else {
+				if err := FlushGatewayResponse(w); err != nil {
+					markDisconnected()
+				}
+				lastDataAt = time.Now()
+				resetKeepaliveTimer()
+			}
+		}
+		return true
+	}
 
-			if !clientDisconnected {
-				restored := reverseToolNamesIfPresentString(c, strings.Join(pendingLines, "\n")+"\n")
-				if _, err := io.WriteString(w, restored); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
-				} else {
-					// 按 SSE 事件边界刷出，减少每行 flush 带来的 syscall 开销。
-					flusher.Flush()
-					lastDataAt = time.Now()
-					resetKeepaliveTimer()
-				}
+	for {
+		if !clientDisconnected && (clientCtx.Err() != nil || ctx.Err() != nil) {
+			markDisconnected()
+		}
+		select {
+		case ev, ok := <-events:
+			if !clientDisconnected && (clientCtx.Err() != nil || ctx.Err() != nil) {
+				markDisconnected()
 			}
-			pendingLines, pendingData, pendingEventName, pendingBytes = nil, nil, "", 0
+			if !ok {
+				if len(pendingLines) > 0 && !consume("") {
+					return fail()
+				}
+				status.readErr = io.EOF
+				status.clientDisconnected = clientDisconnected
+				if status.failure() != nil {
+					return fail()
+				}
+				if _, err := io.WriteString(w, reverseToolNamesIfPresentString(c, terminalFrames.String())); err != nil {
+					markDisconnected()
+					return fail()
+				}
+				if err := FlushGatewayResponse(w); err != nil {
+					markDisconnected()
+				}
+				if clientDisconnected {
+					return fail()
+				}
+				return result(), nil
+			}
+			if ev.err != nil {
+				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
+					markDisconnected()
+				}
+				status.readErr = ev.err
+				if handlePeerReset && !clientDisconnected {
+					if resetErr, handled := handleOpenAIHTTP2PeerReset(c, account, resp.Header.Get("x-request-id"), ev.err); handled {
+						return result(), resetErr
+					}
+				}
+				return fail()
+			}
+			inPartialEvent = ev.line != ""
+			if !consume(ev.line) {
+				return fail()
+			}
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
-			if clientDisconnected {
-				return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-					fmt.Errorf("stream usage incomplete after timeout")
-			}
-			logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Stream data interval timeout: account=%d model=%s interval=%s", account.ID, upstreamModel, streamInterval)
-			if s.rateLimitService != nil {
+			if !clientDisconnected && s.rateLimitService != nil {
 				s.rateLimitService.HandleStreamTimeout(ctx, account, upstreamModel)
 			}
-			return s.nativeAnthropicStreamResult(c, resp, usage, firstTokenMs, clientDisconnected, originalModel, billingModel, upstreamModel, reasoningEffort, startTime),
-				fmt.Errorf("stream data interval timeout")
+			status.readErr = errAnthropicNativeStreamIdle
+			status.pump = &anthropicNativeLinePump{interval: streamInterval}
+			return fail()
+
+		case <-clientGone:
+			markDisconnected()
+		case <-upstreamGone:
+			markDisconnected()
 
 		case <-keepaliveCh:
 			if clientDisconnected {
@@ -561,11 +681,13 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingResponse(
 				continue
 			}
 			if _, err := fmt.Fprint(w, "event: ping\ndata: {\"type\": \"ping\"}\n\n"); err != nil {
-				clientDisconnected = true
+				markDisconnected()
 				logger.LegacyPrintf("service.gateway", "[CN Anthropic 直通] Client disconnected during keepalive ping, continue draining upstream for usage: account=%d", account.ID)
 				continue
 			}
-			flusher.Flush()
+			if err := FlushGatewayResponse(w); err != nil {
+				markDisconnected()
+			}
 			lastDataAt = time.Now()
 			resetKeepaliveTimer()
 		}
@@ -578,6 +700,7 @@ func (s *OpenAIGatewayService) nativeAnthropicStreamResult(
 	c *gin.Context,
 	resp *http.Response,
 	usage *ClaudeUsage,
+	usageUnavailable bool,
 	firstTokenMs *int,
 	clientDisconnect bool,
 	originalModel string,
@@ -593,6 +716,7 @@ func (s *OpenAIGatewayService) nativeAnthropicStreamResult(
 		RequestID:                   resp.Header.Get("x-request-id"),
 		UpstreamHeaders:             resp.Header,
 		Usage:                       claudeUsageToOpenAIUsage(usage),
+		UsageUnavailable:            usageUnavailable,
 		Model:                       originalModel,
 		BillingModel:                billingModel,
 		UpstreamModel:               upstreamModel,
@@ -617,9 +741,12 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 		return OpenAIUsage{}
 	}
 	return OpenAIUsage{
-		InputTokens:              u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
-		OutputTokens:             u.OutputTokens,
-		CacheCreationInputTokens: u.CacheCreationInputTokens,
-		CacheReadInputTokens:     u.CacheReadInputTokens,
+		InputTokens:                     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
+		OutputTokens:                    u.OutputTokens,
+		CacheCreationInputTokens:        u.CacheCreationInputTokens,
+		CacheCreation5mTokens:           u.CacheCreation5mTokens,
+		CacheCreation1hTokens:           u.CacheCreation1hTokens,
+		CacheReadInputTokens:            u.CacheReadInputTokens,
+		cacheCreationInputTokensPresent: u.cacheCreationInputTokensPresent,
 	}
 }

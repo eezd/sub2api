@@ -315,17 +315,19 @@ type CreateGroupInput struct {
 	// 支持的模型系列（仅 antigravity 平台使用）
 	SupportedModelScopes []string
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
-	AllowMessagesDispatch       bool
-	AllowLive                   bool
-	ForceOpenAIFast             bool
-	ForceOpenAIUltrafast        bool
-	FreeOpenAIFast              bool
-	FreeOpenAIUltrafast         bool
-	DefaultMappedModel          string
-	RequireOAuthOnly            bool
-	RequirePrivacySet           bool
-	MessagesDispatchModelConfig OpenAIMessagesDispatchModelConfig
-	ModelAllowlist              GroupModelAllowlist
+	AllowMessagesDispatch         bool
+	AllowLive                     bool
+	ForceOpenAIFast               bool
+	ForceOpenAIUltrafast          bool
+	ForceOpenAIUltrafastOAuthOnly bool
+	ForceOpenAIFastOAuthOnly      bool
+	FreeOpenAIFast                bool
+	FreeOpenAIUltrafast           bool
+	DefaultMappedModel            string
+	RequireOAuthOnly              bool
+	RequirePrivacySet             bool
+	MessagesDispatchModelConfig   OpenAIMessagesDispatchModelConfig
+	ModelAllowlist                GroupModelAllowlist
 	// CodexModelsManifestConfig 固定账号 manifest 配置；创建路径禁止开启，仅编辑可配置。
 	CodexModelsManifestConfig GroupCodexModelsManifestConfig
 	// RPMLimit 分组 RPM 上限（0 = 不限制）
@@ -403,17 +405,19 @@ type UpdateGroupInput struct {
 	// 支持的模型系列（仅 antigravity 平台使用）
 	SupportedModelScopes *[]string
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
-	AllowMessagesDispatch       *bool
-	AllowLive                   *bool
-	ForceOpenAIFast             *bool
-	ForceOpenAIUltrafast        *bool
-	FreeOpenAIFast              *bool
-	FreeOpenAIUltrafast         *bool
-	DefaultMappedModel          *string
-	RequireOAuthOnly            *bool
-	RequirePrivacySet           *bool
-	MessagesDispatchModelConfig *OpenAIMessagesDispatchModelConfig
-	ModelAllowlist              *GroupModelAllowlist
+	AllowMessagesDispatch         *bool
+	AllowLive                     *bool
+	ForceOpenAIFast               *bool
+	ForceOpenAIUltrafast          *bool
+	ForceOpenAIUltrafastOAuthOnly *bool
+	ForceOpenAIFastOAuthOnly      *bool
+	FreeOpenAIFast                *bool
+	FreeOpenAIUltrafast           *bool
+	DefaultMappedModel            *string
+	RequireOAuthOnly              *bool
+	RequirePrivacySet             *bool
+	MessagesDispatchModelConfig   *OpenAIMessagesDispatchModelConfig
+	ModelAllowlist                *GroupModelAllowlist
 	// CodexModelsManifestConfig nil 表示不修改；非 openai 平台会被归一化为关闭。
 	CodexModelsManifestConfig *GroupCodexModelsManifestConfig
 	// RPMLimit 分组 RPM 上限（0 = 不限制），nil 表示未提供不改动。
@@ -432,12 +436,21 @@ type UpdateGroupInput struct {
 	CopyAccountsFromGroupIDs []int64
 }
 
+type OAuthImportSource string
+
+const (
+	OAuthImportJSON  OAuthImportSource = "json"
+	OAuthImportTwoFA OAuthImportSource = "two_fa"
+)
+
 type CreateAccountInput struct {
+	InitialProxyIDs          []int64                       `json:"-"` // Server-owned, create-only pool selection.
 	InitialAPIKeyDisposition *OAuthAPIKeyDispositionConfig `json:"-"`
 	ProxyMode                string                        // 受限写入在验权后选择代理。
-	InitialOpenAITwoFA       bool                          `json:"-"`
-	InitialAdmissionPlan     *ScheduledTestPlan            `json:"-"`
-	InitialQualityPlan       *ScheduledTestPlan            `json:"-"`
+	OAuthImportSource        OAuthImportSource             `json:"-"`
+	initialAutoSchedule      *bool
+	InitialAdmissionPlan     *ScheduledTestPlan `json:"-"`
+	InitialQualityPlan       *ScheduledTestPlan `json:"-"`
 	Name                     string
 	Notes                    *string
 	Platform                 string
@@ -454,6 +467,7 @@ type CreateAccountInput struct {
 	ExpiresAt                *int64
 	AutoPauseOnExpired       *bool
 	ProbeEnabled             *bool
+	GroupSyncEnabled         *bool
 	// SkipDefaultGroupBind prevents auto-binding to platform default group when GroupIDs is empty.
 	SkipDefaultGroupBind bool
 	// SkipMixedChannelCheck skips the mixed channel risk check when binding groups.
@@ -471,6 +485,7 @@ type ShadowOptions struct {
 }
 
 type UpdateAccountInput struct {
+	UpstreamGroupGuard  *UpstreamGroupSyncGuard
 	ProxyMode           string // 受限写入在验权后选择代理。
 	Platform            string // Empty preserves the existing platform.
 	Name                string
@@ -492,6 +507,7 @@ type UpdateAccountInput struct {
 	ExpiresAt             *int64
 	AutoPauseOnExpired    *bool
 	ProbeEnabled          *bool
+	GroupSyncEnabled      *bool
 	RateSyncEnabled       *bool
 	SkipMixedChannelCheck bool // 跳过混合渠道检查（用户已确认风险）
 }
@@ -644,6 +660,8 @@ type ProxyQualityCheckResult struct {
 	ExitIP         string                  `json:"exit_ip,omitempty"`
 	Country        string                  `json:"country,omitempty"`
 	CountryCode    string                  `json:"country_code,omitempty"`
+	Region         string                  `json:"region,omitempty"`
+	City           string                  `json:"city,omitempty"`
 	BaseLatencyMs  int64                   `json:"base_latency_ms,omitempty"`
 	PassedCount    int                     `json:"passed_count"`
 	WarnCount      int                     `json:"warn_count"`
@@ -766,6 +784,11 @@ type adminServiceImpl struct {
 	affiliateService     adminRechargeAffiliateAccruer
 	compositeRouteRepo   CompositeModelRouteRepository
 	compositeResolver    *CompositeRouteResolver
+
+	userPlatformQuotaRepo UserPlatformQuotaRepository
+	// B2-③ 保存期无价门禁用：ollama_cloud 账号保存时断言可出站模型名全部可定价。
+	// 生产 wire 注入；直接构造 struct 的单测可为 nil（门禁对 nil 跳过）。
+	billingService *BillingService
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
 	channelCacheInvalidator ChannelCacheInvalidator
 }
@@ -809,7 +832,12 @@ func NewAdminService(
 	compositeRouteRepo CompositeModelRouteRepository,
 	compositeResolver *CompositeRouteResolver,
 	channelCacheInvalidator ChannelCacheInvalidator,
+	quotaRepos ...UserPlatformQuotaRepository,
 ) AdminService {
+	var userPlatformQuotaRepo UserPlatformQuotaRepository
+	if len(quotaRepos) > 0 {
+		userPlatformQuotaRepo = quotaRepos[0]
+	}
 	return &adminServiceImpl{
 		cfg:                  cfg,
 		userRepo:             userRepo,
@@ -839,5 +867,6 @@ func NewAdminService(
 		compositeResolver:    compositeResolver,
 
 		channelCacheInvalidator: channelCacheInvalidator,
+		userPlatformQuotaRepo:   userPlatformQuotaRepo,
 	}
 }

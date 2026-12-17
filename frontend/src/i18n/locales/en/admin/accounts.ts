@@ -1,5 +1,49 @@
 export default {
+
     accounts: {
+      costGuard: {
+  "title": "Upstream declared rate guard",
+  "hint": "Compare this Sub2API account’s declared effective multiplier (including peak periods) with your explicit ceiling. Off by default; never falls back to the account accounting multiplier.",
+  "enabled": "Enable declared rate ceiling",
+  "threshold": "Effective multiplier ceiling (×)",
+  "age": "Maximum quote age (seconds)",
+  "hysteresis": "Recovery hysteresis (%)",
+  "resume": "Release this guard after the rate falls below the ceiling minus hysteresis",
+  "applied": "Current guard record",
+  "held": "Scheduling held by this guard",
+  "notHeld": "No guard hold",
+  "rate": "Current effective multiplier",
+  "source": "Source",
+  "observed": "Quote received",
+  "boundary": "This is not a profit or unit-price guard. Missing, stale, unknown-provider or ambiguous multi-group quotes cannot add or release a hold. Disabling releases only this guard; manual, balance, authentication and quality restrictions remain effective.",
+  "save": "Save guard settings separately",
+  "reload": "Reload",
+  "failed": "Read or save failed. The account may have changed; reload before retrying.",
+  "states": {
+    "disabled": "Disabled",
+    "inconclusive": "Unknown",
+    "blocked": "Over ceiling or awaiting recovery",
+    "clear": "Within ceiling"
+  },
+  "reasons": {
+    "disabled": "Not enabled",
+    "invalid_config": "Invalid configuration",
+    "missing_quote": "No quote",
+    "unsupported_account": "Unsupported account type",
+    "probe_disabled": "Billing probe disabled",
+    "unknown_provider": "Unrecognized Sub2API source",
+    "probe_failed": "Billing probe failed",
+    "stale_quote": "Stale quote or invalid timestamp",
+    "scope_unknown": "Ambiguous groups or billing scope",
+    "unknown_rate": "Unknown or zero rate",
+    "exceeded_threshold": "Effective multiplier exceeds ceiling",
+    "awaiting_recovery": "Recovery conditions not met",
+    "within_threshold": "Comparable multiplier within ceiling"
+  }
+},
+      statsRead: {"failed": "Could not load usage. Please retry.", "missing": "Some account usage is missing. Please retry.", "retry": "Retry", "updated": "Updated {time}", "stale": "Showing previous data; refresh failed", "lifetimePending": "Updating lifetime usage", "lifetimeStale": "Lifetime usage is stale", "lifetimeUnknown": "Lifetime usage unavailable"},
+      domesticRouteAutoSchedule: 'Automatic scheduling by domestic model route latency',
+      domesticRouteAutoScheduleHint: 'Sends a short streaming request over this account’s route every hour. Upstream charges may apply. A first text under 3 seconds enables scheduling. A slower response, timeout or upstream failure pauses scheduling. Paused accounts are tested again.',
       platformSwitch: {
         hint: 'Choose a platform compatible with this credential type. The API key and custom URL are retained; verify that the target supports this upstream.',
         resetHint: 'Switching resets model mappings, platform-specific settings and incompatible groups. Review and save the target settings before synchronizing models or refreshing usage.',
@@ -230,6 +274,7 @@ export default {
         minimax: 'MiniMax',
         opencode_go: 'OpenCode',
         typesafe: 'TypeSafe / Jev',
+        ollama_cloud: 'Ollama Cloud',
       },
       cnProviders: {
         accountMode: {
@@ -268,6 +313,7 @@ export default {
             example: 'Example: …/organization/org-0610bE2D…/projects/proj_0798F20…/api_keys → org-0610bE2D… goes into "Organization ID", proj_0798F20… into "Project ID"',
           },
         },
+        schedulingThresholdCreateHint: 'Optional: override the platform auto-pause threshold for this account (upstream usage-window percent). Leave unchecked to follow the system setting.',
         balance: 'Balance --',
         window5h: '5h',
         windowWeekly: '7d',
@@ -275,6 +321,8 @@ export default {
         probe: 'Query',
         probeTooltip: 'Query the provider quota endpoint for 5-hour / weekly rolling window usage',
         balanceProbeTooltip: 'Query the provider balance endpoint for the account balance',
+        balanceSnapshot: 'Saved balance',
+        balanceSnapshotTooltip: 'Saved balance snapshot; may be outdated or belong to a previous endpoint. Query is unavailable for unverified custom endpoints.',
         balanceLow: 'Insufficient balance',
         noBalanceEndpoint: 'This platform has no balance query endpoint',
       },
@@ -406,6 +454,16 @@ export default {
       usageWindowsHint: '"5h / 7d" are the upstream account\'s official rolling usage windows (e.g. OpenAI ChatGPT, Claude). They are imposed by the upstream provider on the account itself — not configured by sub2api, and unrelated to the models you map. Usage resets automatically once each window rolls over, and the limit cannot be lifted from within sub2api.',
       ollamaCloud: {
         title: 'Ollama Cloud usage',
+        accountMode: {
+          title: 'Account mode',
+          legacy: 'Legacy (rolling window)',
+          legacyDesc: 'Metered and monitored via the official 5h / 7d rolling windows',
+          credits: 'Credits (monthly pool)',
+          creditsDesc: 'Metered and monitored via a monthly USD credit pool',
+          monthlyCreditUsd: 'Monthly credit (USD)',
+          monthlyCreditUsdPlaceholder: 'e.g. 60',
+          monthlyCreditUsdInvalid: 'Monthly credit must be a positive number'
+        },
         sessionSecurityHint: 'The browser session is encrypted at rest and sent only to the fixed official settings URL.',
         configured: 'Configured',
         notConfigured: 'Not configured',
@@ -425,6 +483,7 @@ export default {
         sevenDay: '7 day',
         sevenDayShort: '7d',
         balance: 'Balance',
+        monthlyPoolShort: 'Pool',
         models: 'Models',
         status: 'Status',
         updatedAt: 'Updated',
@@ -432,6 +491,11 @@ export default {
         unauthorized: 'Session expired',
         failed: 'Refresh failed',
         windowWithReset: '{percent} used, resets {reset}',
+        eligibleReason: {
+          platform_not_eligible: 'Platform is not in the Ollama Cloud usage allowlist',
+          wrong_account_type: 'Only API key accounts support usage queries',
+          unsupported_base_url: 'base_url is not the official ollama.com host; usage is unavailable'
+        },
         loadFailed: 'Failed to load Ollama Cloud usage settings',
         sessionSaved: 'Ollama browser session saved',
         sessionSaveFailed: 'Failed to save Ollama browser session',
@@ -454,6 +518,14 @@ export default {
         }
       },
       upstreamBilling: {
+        autoSyncGroup: 'Auto-sync upstream group name and notes',
+        autoSyncGroupHint: 'A successful probe replaces the local name and notes with any text the upstream provides. Account rate sync is controlled separately.',
+        syncGroup: 'Sync upstream group name and notes',
+        saveGroup: 'Sync and save upstream group name and notes',
+        groupCredentials: 'Enter the upstream URL and API key. Re-enter the key after changing the URL or proxy.',
+        groupUnavailable: 'The upstream returned no group name or description to sync.',
+        groupFailed: 'Failed to sync upstream group details',
+        groupSynced: 'Account name and notes synced',
         newAPI: {
           upstreamVerificationFailed: "The upstream query could not be completed. Check site connectivity, the user ID, and the access token, including permission to read the wallet and complete token inventory.",
           keyNotOwned: "This account API key was not found in this user token inventory.",
@@ -472,15 +544,27 @@ export default {
           applyToPeers: "Apply to other accounts at the same site",
           currentAccount: "Current account",
           boundUser: "Configured user {id}",
+          savedAuthorization: "Reuse saved authorization for this site",
+          chooseAuthorization: "Select a configured user, or enter new credentials below",
           preview: "Preview",
           save: "Verify and save",
-          wallet: "Wallet balance (normalized USD): {amount}",
+          wallet: "Wallet balance: {amount}",
           matched: "API key matched",
           needsSelection: "Select the matching token",
           group: "Group: {name}",
           groupRatio: "Group ratio",
           ratio: "Group ratio: {value}x",
-          groupRatioHint: "A group ratio is a billing coefficient for that group, not the actual cost multiplier for every model. It does not change local account multipliers.",
+          convertedDeclaration: 'Converted upstream rate: {rate} × 7 = {value}x',
+          groupRatioHint: 'The upstream group ratio excludes model prices. Purchase cost follows the account’s USD conversion and auto-sync settings; customer prices are unchanged.',
+        costConversion: 'Purchase cost conversion',
+        costConversionHint: 'USD conversion is enabled by default: CN platforms ×1, other platforms ×7. Uncheck to use the upstream ratio ×1 as purchase cost. Customer prices are unchanged.',
+        applyUSDRate: 'Apply USD conversion',
+        requestPlatformFactor: 'Procurement cost is converted for each request’s target platform',
+        costPlatformFactor: 'Platform conversion ×{factor}',
+        costPreview: 'Purchase cost multiplier: {rate} × {scale} = {cost}',
+        costSyncPaused: 'Cost sync is disabled for this account; manual cost is preserved. Enable it in the account editor.',
+        costUnavailable: 'No fixed group ratio is available; the saved cost is preserved.',
+        costManagedHint: 'New API derives cost conversion from the platform. Manage the USD conversion option in the upstream billing configuration.',
           noFixedRatio: "No fixed group ratio",
           chooseToken: "Several tokens may match. Select the token for this account.",
           chooseTokenPlaceholder: "Select a token",
@@ -575,6 +659,7 @@ export default {
       subscriptionExpires: 'Expires',
       // Capacity status tooltips
       capacity: {
+        concurrencyUnavailable: 'Current concurrency is unavailable. Refresh to retry.',
         windowCost: {
           blocked: '5h window cost exceeded, account scheduling paused',
           stickyOnly: '5h window cost at threshold, only sticky sessions allowed',
@@ -711,6 +796,8 @@ export default {
       testConnection: 'Test Connection',
       reAuthorize: 'Re-Authorize',
       refreshToken: 'Refresh Token',
+      refreshTokenHint: 'Tokens are refreshed automatically in the background. Frequent manual refreshes can race the automatic refresh and invalidate the token, pausing the account.',
+      refreshTokenFrequentWarning: 'Less than a minute since the last manual refresh: frequent refreshes can race the background auto-refresh and invalidate the token. Only retry when necessary.',
       noAccountsYet: 'No accounts yet',
       createFirstAccount: 'Create your first account to start using AI services.',
       tokenRefreshed: 'Token refreshed successfully',
@@ -812,6 +899,7 @@ export default {
       deleteConfirm: "Are you sure you want to delete '{name}'? This action cannot be undone.",
       // Create/Edit Account Modal
       platform: 'Platform',
+      gatewayProvider: 'Upstream provider',
       accountName: 'Account Name',
       enterAccountName: 'Enter account name',
       accountType: 'Account Type',
@@ -984,7 +1072,12 @@ export default {
           'Disabled by default. Enable only when this account\'s upstream charges OpenAI API long-context rates above the model threshold.',
         ultrafastBilling: 'UltraFast tier billing',
         ultrafastBillingDesc:
-          'Disabled by default. When enabled, read service_tier from upstream responses; every model on this account uses its standard price ×6 for ultrafast, including cache reads and writes, then applies account/group multipliers. If the response omits the tier, bill the requested tier. Explicit ultrafast requests that settle at that tier are billed at 6× even with this switch off. This does not force UltraFast upstream.',
+          'Disabled by default. When enabled, read service_tier from upstream responses and apply the model’s UltraFast multiplier to Standard prices, including cache reads and writes. GPT-6.2 Sol/Astra cost 3× before March 1, 2027 00:00 Pacific, then 6×; other models default to 6×. Channel overrides and Free UltraFast still apply. Missing response tiers fall back to the request. Disabling this switch does not waive the premium on explicit UltraFast requests or force upstream acceleration.',
+        ignoreDefaultServiceTierDowngrade: 'Ignore upstream default service tier downgrade',
+        ignoreDefaultServiceTierDowngradeDesc:
+          'Off by default. Only applies to custom URLs. For Codex relays that always return service_tier=default, retain outbound Fast / Ultrafast billing. Explicit flex downgrades and no-promotion rules still apply. Direct OpenAI API requests always honor actual downgrades.',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          'Custom Base URL detected: if this upstream is backed by a self-hosted or third-party Codex pool, enable this option to prevent Fast / Ultrafast requests from being billed as Standard.',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           'Disabled by default. Enable to allow responses_websockets_v2 capability (still gated by global and account-type switches).',
@@ -1049,6 +1142,9 @@ export default {
         codexCLIOnlyAppServer: 'Allow Codex app-server clients',
         codexCLIOnlyAppServerDesc:
           "Effective only when the switch above is on. When enabled, this account also allows third-party clients that embed the Codex engine over the app-server protocol (e.g. Claude Code's codex plugin); they still pass the global engine-fingerprint gate. OR-combined with the global app-server toggle.",
+        codexRequestCompression: 'Compress Codex requests (zstd)',
+        codexRequestCompressionDesc:
+          'Compresses HTTP request bodies sent to the ChatGPT Codex Responses endpoint with zstd, as the official Codex client does when signed in with ChatGPT. Greatly reduces upload traffic for long conversations. WebSocket traffic and /compact are not affected.',
         codexFingerprintMode: 'Codex fingerprint convergence',
         codexFingerprintModeDesc: 'When multiple users share the same OAuth account, converge device/session identifiers to account-level stable values to reduce upstream-visible device and session count. Off by default (client identifiers pass through as-is); opt in explicitly when needed. Some accounts reported quota shrinkage after enabling convergence, so choose based on your own measurements.',
         codexFingerprintOff: 'Off (passthrough, default)',
@@ -1195,6 +1291,34 @@ export default {
       targetNoWildcard: 'Target model cannot contain wildcard *',
       searchModels: 'Search models...',
       noMatchingModels: 'No matching models',
+      batchUpstream: {
+        sharedDraftHint: 'This is a shared replacement draft, not the saved whitelists of individual accounts. Enabling this field replaces the model restrictions for every target account. An empty draft requires confirmation to clear them.',
+        clearTitle: 'Clear model restrictions for {count} accounts?',
+        clearMessage: 'The shared draft is empty. Confirming replaces the saved model mapping for all {count} target accounts with an empty mapping, including whitelists saved by upstream sync. An empty mapping allows all models. Cancel to keep the saved restrictions.',
+        clearConfirm: 'Clear restrictions for all targets',
+        statusTitle: 'Upstream model sync batch',
+        pageProgress: 'Upstream model sync · {total} accounts · Waiting: {pending} · Submitted: {submitted} · Saved: {saved} · Up to date: {unchanged} · Failed: {failed} · Not started: {stopped}',
+        results: 'View batch accounts and results',
+        frozenHint: 'These are the original batch accounts, independent of the current table selection. Leaving or refreshing the Accounts page stops queued work; submitted requests may still save.',
+        stop: 'Stop queued accounts',
+        retry: 'Retry failed accounts only',
+        submitted: 'Submitted',
+        stopped: 'Not started',
+        unchanged: 'Already up to date',
+        empty: 'The upstream catalog was empty',
+        account_policy: 'Protected account policy',
+        account_changed: 'Account changed during discovery',
+        unverified_catalog: 'No verified upstream catalog',
+        unknown: 'Check the account before retrying',
+        draining: 'The previous batch is still syncing. Wait for it to finish before starting another.',
+        start: 'Batch sync upstream models',
+        hint: 'Sync and save the whitelist for each selected account. You can close this window and let the sync continue on the Accounts page. There is no need to click Batch update.',
+        policyHint: 'Empty catalogs and unsupported accounts keep their existing whitelists. Requests already sent can still save after you stop the queue.',
+        summary: 'Upstream model sync finished. Saved: {saved}. Already up to date: {unchanged}. Failed: {failed}. Not started: {stopped}.',
+        saved: 'Saved',
+        failed: 'Failed',
+        pending: 'Waiting',
+      },
       fillRelatedModels: 'Sync latest supported models',
       syncUpstreamModels: 'Sync upstream supported models',
       syncUpstreamModelsLoading: 'Syncing upstream...',
@@ -1218,6 +1342,11 @@ export default {
       modelCount: '{count} models',
       poolMode: 'Pool Mode',
       poolModeHint: 'Enable when upstream is an account pool; errors won\'t mark local account status',
+      poolErrorGuard: {
+        title: 'Error-rate threshold', threshold_percent: 'Pause at (%)', window_minutes: 'Window (minutes)', min_samples: 'Minimum samples',
+        hint: 'Once enough samples reach the threshold, mark this account as error and stop new scheduling in every group. HTTP outcomes are shared across nodes on this site, including recognized stream errors; client cancellations and explicit request errors are excluded. In-flight requests continue and passthrough requests are never replayed. Clear the error to start a fresh window. Native WebSocket is excluded.',
+        invalid: 'Use 0.01–100 percent (up to two decimal places), 1–60 whole minutes, and 2–10000 minimum samples.'
+      },
       poolModeInfo:
         'When enabled, upstream 429/403/401 errors will auto-retry without marking the account as rate-limited or errored. Suitable for upstream pointing to another sub2api instance.',
       poolModeRetryCount: 'Same-Account Retries',
@@ -1269,7 +1398,25 @@ export default {
         blockedName: 'This header cannot be overridden (auth and connection-control headers are managed by the system)',
         duplicateName: 'Duplicate header name (matching is case-insensitive)',
         invalidValue: 'Invalid header value (control characters are not allowed; max length 8192)',
-        tooManyEntries: 'Too many header override entries (max 64)'
+        tooManyEntries: 'Too many header override entries (max 64)',
+        invalidVariable: 'Invalid variable: pick one from "Identity variables" below; other variable names are not supported',
+        variableNotAllowed: 'OAuth accounts do not support identity variables. Remove this row or use a fixed value',
+        removeRow: 'Remove this header',
+        previewLabel: 'Sent as',
+        variablesTitle: 'Identity variables',
+        variablesHint: 'Report the gateway user behind each request to the upstream, so a request can be traced back layer by layer. Click a variable while editing a value to insert it at the cursor; otherwise a new row is added.',
+        variablesUnavailable: 'OAuth accounts do not support identity variables: subscription upstreams never receive gateway user identity. Only fixed values can be used here.',
+        variables: {
+          user_id: { label: 'User ID', desc: 'The gateway user who sent the request' },
+          api_key_id: { label: 'API Key ID', desc: 'The key used for this request; tells apart multiple keys of one user' },
+          group_id: { label: 'Group ID', desc: 'The group bound to the key; the header is not sent when no group is bound' },
+          request_id: { label: 'Request ID', desc: 'Same as the "Request ID" in error records, for direct cross-checking; characters other than letters, digits and . _ - become underscores' }
+        },
+        variableNotes: {
+          unresolved: 'When a value is unavailable (connection tests, model sync and other background requests without a user), the whole header is not sent, and a same-named header from the client is not passed through either.',
+          apiKeyOnly: 'Only applies to API key accounts. OAuth accounts never report identity.',
+          websocket: 'In OpenAI WebSocket mode handshake headers are per connection: headers containing the request ID are not sent, and requests with different reported identities never share an upstream connection.'
+        }
       },
       grokModelDiagnostics: {
         title: 'Model catalog diagnostics',
@@ -1344,6 +1491,10 @@ export default {
         title: 'Keep scheduling after unclassified Grok 403',
         hint: 'Off by default. When enabled, an unclassified inference 403 skips the default 30-minute account-wide pause and health penalty, with at most one alternate account per request. Explicit revocation, suspension, entitlement denial, content, billing/quota handling and admin rules remain in effect.'
       },
+      grokSkipServerErrorPause: {
+        title: 'Keep scheduling after Grok upstream 5xx',
+        hint: 'Off by default. When enabled, a sporadic Grok upstream 5xx server error (for example "Internal error during token generation") skips the default 2-minute account-wide pause; the request still fails over to another account. Empty output, model capacity/overload, rate limits, billing/quota, credential errors and admin rules keep their existing handling.'
+      },
       grokClientToolCache: {
         title: 'Client Tool Cache (May Change Automatic Tool Selection)',
         hint: 'For detected Grok Free OAuth accounts, this is enabled by default for client function tools such as Codex and Trae. Turn it off to opt out if the automatic tool-selection behavior is not acceptable.'
@@ -1383,6 +1534,9 @@ export default {
 	  autoResetCredit: {
 	    title: 'Automatically use reset credits',
 	    hint: 'Uses the earliest-expiring available credit only when actual usage reaches a threshold. Off by default; the account remains paused if no credit is available or reset fails.',
+	    condition5h: 'Trigger on 5h',
+	    condition7d: 'Trigger on 7d',
+	    conditionRequired: 'Select at least one automatic reset condition.',
 	    threshold5h: '5h auto-reset threshold (%)',
 	    threshold7d: '7d auto-reset threshold (%)',
 	    thresholdHint: 'Set 0 to ignore a window. Any enabled window reaching its threshold triggers a reset. Enter 0 or 0.1–100; both default to 100. For example, 5h = 0 and 7d = 90 uses credits only at 90% weekly usage. Normal auto-pause rules still apply.',
@@ -1413,6 +1567,9 @@ export default {
           idleTimeoutHint: 'Sessions will be released after idle timeout'
         },
         rpmLimit: {
+          strictBaseRpmHint: 'Maximum requests per minute; empty uses 200. Turn off the switch to disable the limit.',
+          invalidLimit: 'RPM limit must be an integer from 0 to 10000',
+          editOpenaiHint: 'Per-account requests per minute. Defaults to 0 (disabled) when unset. Applies after saving. Scheduling pauses at the limit and resumes next minute.',
           label: 'RPM Limit',
           hint: 'Limit requests per minute to protect upstream accounts',
           openaiHint: 'OpenAI OAuth only: count requests per calendar minute. Pause scheduling at the limit and resume next minute. Sticky requests are included; admitted failures still count.',
@@ -1484,7 +1641,17 @@ export default {
       priorityHint: 'Lower value accounts are used first',
       billingRateMultiplier: 'Billing Rate Multiplier',
       costMultiplier: 'Cost multiplier',
+      probePenalty: {
+        title: 'Probe penalty',
+        hint: 'Set a minimum charge for completed token-billed requests through this Claude account. Ordinary short requests are also affected. Disabled by default.',
+        minimum: 'Minimum charge per request ($ credit)',
+        downstream: 'Below the minimum, charge the difference and return billing-equivalent tokens while retaining original usage. Downstream gateways apply their own prices; matching prices and multipliers differ by less than one output token price due to rounding.',
+        invalid: 'Enter an amount from 0 to 1000 with up to 8 decimal places. A positive amount is required when enabled.',
+        adjustment: 'Probe penalty adjustment',
+      },
       costMultiplierHint: 'Defaults to 0.1; follow upstream updates or turn off to enter your actual cost, without changing billing.',
+      modelWhitelistAutoSync: 'Automatically sync model whitelist',
+      modelWhitelistAutoSyncHint: 'Allow upstream model sync during account list auto-refresh. Disable to preserve a manual whitelist; manual sync remains available. New accounts with an explicit whitelist start disabled.',
       costMultiplierAutoSync: 'Follow upstream',
       costMultiplierInvalid: 'Cost multiplier must be a finite number between 0 and 1000000.',
       billingRateMultiplierHint: '0 = free, affects account billing only',
@@ -1822,6 +1989,7 @@ export default {
                   }
                 },      // Gemini specific (platform-wide)
       gemini: {
+    upstreamProtocol: { title: 'Upstream protocol', hint: 'Keep the Gemini platform while translating requests and responses for your upstream. Bridged protocols do not support explicit caching, Google-hosted tools or generated media.', adaptiveHint: 'Enter only supported protocol URLs. Prefer the inbound protocol, then Chat Completions, Responses, Messages and Gemini. A blank URL disables that protocol. Bridged countTokens is a local estimate.' },
         helpButton: 'Help',
         helpDialog: {
           title: 'Gemini Usage Guide',
@@ -2015,9 +2183,9 @@ export default {
         question: 'Question',
         candyQuestion: 'Candy logic test',
         pelicanQuestion: 'Pelican riding a bicycle (HTML)',
-        stateProbeQuestion: 'Quality check (full capability or degraded in seconds)',
-        stateProbeHint: 'No question is sent: each run fires one turn-quality check and records Full capability / Degraded / Inconclusive. OpenAI subscription (OAuth) accounts only; one check per account at a time, so parallel runs are fixed at 1.',
-        stateProbeBadge: 'Quality check',
+        stateProbeQuestion: 'Probe test (full capability or degraded in seconds)',
+        stateProbeHint: 'No question is sent: each run performs one probe test and records Full capability / Degraded / Inconclusive. OpenAI subscription (OAuth) accounts only; one probe per account at a time, so parallel runs are fixed at 1.',
+        stateProbeBadge: 'Probe test',
         candyHint: 'The original question has a reference answer of 21. Compare this response without treating it as a permanent account capability rating.',
 
         recordCount: '{count} records',
@@ -2078,16 +2246,37 @@ export default {
         emptyResponse: 'The model returned an empty response',
         invalidHtml: 'The model did not return standalone HTML that can be displayed',
         modeQuestion: 'Question test',
-        modeProbe: 'Quality check',
+        persistent: {
+          tab: 'Persistent probe',
+          intro: 'Send one short request to the selected Codex model on this account to test support for the Persistent reasoning parameter. This may consume upstream quota.',
+          hint: 'Rejection is not proof of degradation: the model may not support disabled. Compare the same upstream model and endpoint around the same time. Only repeated rejections with an accepting control suggest an account-level difference. Scheduling is unchanged.',
+          start: 'Test Persistent support',
+          running: 'Waiting for upstream…',
+          accepted: 'This request accepted disabled and completed',
+          rejected: 'This request explicitly rejected disabled',
+          inconclusive: 'Inconclusive',
+          unsupported_account: 'Only OpenAI subscription accounts using the native Codex route are supported.',
+          model_scope: 'The account does not allow the selected model; no request was sent.',
+          unavailable: 'Probe service unavailable.',
+          proxy: 'Account proxy unavailable; no request sent.',
+          auth: 'Account credentials unavailable.',
+          transport: 'Transport error, timeout or oversized response.',
+          upstream: 'The upstream did not return the target parameter error.',
+          stream: 'No conclusive completion or failure event.',
+          requestFailed: 'Probe request did not finish. Try again later.',
+          modelHint: 'Choose or enter a model. Use the same upstream model on the control account.',
+          upstreamModel: 'Probed upstream model',
+        },
+        modeProbe: 'Probe test',
         probe: {
           intro: 'Sends two tiny requests and answers in seconds: mint a turn-state ticket, then continue with it. A new ticket on the continuation means the account is degraded.',
-          scheduleHint: 'To run it on a schedule: switch to "Question test" → "Scheduled tests" → "Add plan" and pick "Quality check" as the question.',
+          scheduleHint: 'To run it on a schedule: switch to "Question test" → "Scheduled tests" → "Add plan" and pick "Probe test" as the question.',
           unsupported: 'The probe only works for OpenAI subscription (OAuth) accounts. Use the question test for this account.',
           modelHint: 'Defaults to gpt-6-astra and follows the account model mapping. Free plans that do not support the model report "Model not supported".',
-          start: 'Start check',
+          start: 'Start probe test',
           probing: 'Probing...',
           running: 'Probing, usually a few seconds and at most about 90 seconds',
-          empty: 'Click "Start check" and the result will appear here.',
+          empty: 'Click "Start probe test" and the result will appear here.',
           verdictHealthy: 'Full capability',
           verdictDegraded: 'Degraded',
           verdictInconclusive: 'Inconclusive',
@@ -2100,12 +2289,12 @@ export default {
           newTicket: 'New ticket on continue',
           yes: 'Yes',
           no: 'No',
-          model: 'Check model',
+          model: 'Probe model',
           reportedModel: 'Reported model',
           latency: 'Duration',
           finishedAt: 'Finished at',
           limitation: 'The verdict only uses the turn-state header (x-codex-turn-state), not the reported model name, which still says astra after a downgrade to luna. A single result can be affected by upstream noise; compare several runs or the question test.',
-          requestFailed: 'Quality check request failed',
+          requestFailed: 'Probe test request failed',
           failures: {
             unsupported: 'Account not supported',
             account_error: 'Account authentication error',
@@ -2171,6 +2360,8 @@ export default {
         todayRequests: 'Today Requests',
         todayTokens: 'Today Tokens',
         todayCost: 'Today Cost',
+        upstreamErrors: 'Upstream Errors',
+        totalUpstreamErrors: '30-Day Upstream Errors',
         usageTrend: '30-Day Cost & Request Trend',
         noData: 'No usage data available for this account'
       },
@@ -2293,6 +2484,8 @@ export default {
       copyLink: 'Copy Link',
       linkCopied: 'Link Copied',
       needsReauth: 'Re-auth Required',
+      accessTokenExpired: 'Access Token Expired',
+      usageAuthenticationFailed: 'Quota Authentication Failed',
       rateLimited: 'Rate Limited',
       usageError: 'Fetch Error'
     },

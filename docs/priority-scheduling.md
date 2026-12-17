@@ -238,3 +238,9 @@ native WS 的 ctx_pool/shared/dedicated 在获取连接租约、握手及发送�
 惩罚截止仍为 `latest_bad_latency_at + latency_penalty_minutes`。`latest_bad_latency_at` 来自有效慢用量行的 `created_at`，不是页面或 history 读取时间。首 token 测得后须等流收尾和用量记录才有持久历史；用量创建后到 SQL/cache/UI 可见的延后会消耗剩余期限。例如记录时间后第 8 分钟才读到该行，10 分钟惩罚只剩 2 分钟，读取不会重启十分钟。流中不写临时样本；该边界没有在本次改成按可见时间续期，也不承诺首 token 起立即生效或“页面看到后再保护十分钟”。
 
 管理员提示 ID 为 `priority-account-performance-scoring-initial-announcement`，用于页面标题和 TPS 目标字段。两处共享关闭状态，沿用按管理员、浏览器保存的现有新功能提示机制。
+
+## 默认 OpenAI 文本调度的账号份额
+
+账号管理 API 的 `extra.openai_pool_weight` 支持正整数，默认 1，超过 10 按 10 计算。它在默认 OpenAI 文本调度中为健康的同优先级账号设置首选概率。例如两个符合条件的账号配置 3 和 1 时，新请求的首选概率分别为 75% 和 25%。
+
+负载达到 80%、受到健康反馈降权或无法调度的账号不参加加权。已有会话优先复用其绑定。高级调度、低倍率优先实际区分候选的请求、复合池和原生压缩请求沿用各自的选线规则。升级后，旧快照中的账号以默认份额运行，直到快照刷新。

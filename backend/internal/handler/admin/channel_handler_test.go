@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/require"
 )
 
@@ -460,6 +461,7 @@ func TestPricingRequestToService_MultipliersGatedByFlag(t *testing.T) {
 		BillingMode:                "token",
 		FastMultiplier:             float64Ptr(2.5),
 		FlexMultiplier:             float64Ptr(0.5),
+		UltrafastMultiplier:        float64Ptr(3),
 		ReasoningEffortMultipliers: map[string]float64{"high": 1.5, "max": 3},
 		Intervals: []pricingIntervalRequest{{
 			MinTokens:            272000,
@@ -473,6 +475,7 @@ func TestPricingRequestToService_MultipliersGatedByFlag(t *testing.T) {
 	allowed := pricingRequestToService([]channelModelPricingRequest{req}, true)
 	require.Equal(t, float64Ptr(2.5), allowed[0].FastMultiplier)
 	require.Equal(t, float64Ptr(0.5), allowed[0].FlexMultiplier)
+	require.Equal(t, float64Ptr(3), allowed[0].UltrafastMultiplier)
 	require.Equal(t, req.ReasoningEffortMultipliers, allowed[0].ReasoningEffortMultipliers)
 	require.Equal(t, float64Ptr(2), allowed[0].Intervals[0].InputMultiplier)
 	require.Equal(t, float64Ptr(1.5), allowed[0].Intervals[0].OutputMultiplier)
@@ -482,6 +485,7 @@ func TestPricingRequestToService_MultipliersGatedByFlag(t *testing.T) {
 	dropped := pricingRequestToService([]channelModelPricingRequest{req}, false)
 	require.Nil(t, dropped[0].FastMultiplier)
 	require.Nil(t, dropped[0].FlexMultiplier)
+	require.Nil(t, dropped[0].UltrafastMultiplier)
 	require.Equal(t, req.ReasoningEffortMultipliers, dropped[0].ReasoningEffortMultipliers)
 	require.Nil(t, dropped[0].Intervals[0].InputMultiplier)
 	require.Nil(t, dropped[0].Intervals[0].OutputMultiplier)
@@ -489,6 +493,22 @@ func TestPricingRequestToService_MultipliersGatedByFlag(t *testing.T) {
 	require.Nil(t, dropped[0].Intervals[0].CacheReadMultiplier)
 	// 非倍率字段不受开关影响
 	require.Equal(t, 272000, dropped[0].Intervals[0].MinTokens)
+}
+
+func TestPricingRequestAndResponse_UltrafastMultiplier(t *testing.T) {
+	var req channelModelPricingRequest
+	require.NoError(t, json.Unmarshal([]byte(`{"models":["gpt-6-astra"],"ultrafast_multiplier":1.25}`), &req))
+	pricing := pricingRequestToService([]channelModelPricingRequest{req}, true)
+	require.Equal(t, float64Ptr(1.25), pricing[0].UltrafastMultiplier)
+	got := pricingToResponse(&pricing[0])
+	require.Equal(t, float64Ptr(1.25), got.UltrafastMultiplier)
+	data, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"ultrafast_multiplier":1.25`)
+
+	req = channelModelPricingRequest{}
+	require.NoError(t, json.Unmarshal([]byte(`{"models":["gpt-6-astra"],"ultrafast_multiplier":0}`), &req))
+	require.Error(t, binding.Validator.ValidateStruct(&req))
 }
 
 func TestPricingToResponse_TimePricing(t *testing.T) {
@@ -586,6 +606,35 @@ func TestSyncPricingModels_ValidPlatform_EmptyService(t *testing.T) {
 	}
 }
 
+// C24：ollama_cloud 故意不进 platformToLiteLLMProvider（LiteLLM 目录无 ollama
+// 条目，加映射只会返回空列表 = 静默空池），必须保持 400 UNSUPPORTED_PLATFORM；
+// 其余平台不受影响。
+func TestSyncPricingModels_OllamaCloudUnsupported(t *testing.T) {
+	svc := service.NewPricingService(nil, nil)
+	router := setupSyncPricingModelsRouter(svc)
+
+	req := httptest.NewRequest(http.MethodGet, "/channels/pricing/sync-models?platform="+service.PlatformOllamaCloud, nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	var body struct {
+		Code   int    `json:"code"`
+		Reason string `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Equal(t, http.StatusBadRequest, body.Code)
+	require.Equal(t, "UNSUPPORTED_PLATFORM", body.Reason)
+
+	// 非回归：其它平台照常 200。
+	for _, platform := range []string{"anthropic", "openai", service.PlatformOpenCodeGo} {
+		req := httptest.NewRequest(http.MethodGet, "/channels/pricing/sync-models?platform="+platform, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "platform=%s", platform)
+	}
+}
+
 func setupModelDefaultPricingRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -633,4 +682,44 @@ func TestGetModelDefaultPricing_OmitsUnsupportedCache1hPrice(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.True(t, body.Data.Found)
 	require.Nil(t, body.Data.CacheWrite1hPrice)
+}
+
+func TestGetModelDefaultPricing_DomesticOfficialBaseline(t *testing.T) {
+	router := setupModelDefaultPricingRouter()
+	for _, tc := range []struct {
+		model                string
+		input, output, cache float64
+		write1h              float64
+	}{
+		{"minimax-m3", 2.1e-6, 8.4e-6, 0.42e-6, 0},
+		{"glm-5.3-flashx", 2e-6, 7e-6, 0.57e-6, 0},
+		{"kimi-k3.1-pro", 13e-6, 68e-6, 1.3e-6, 26e-6},
+		{"hy4", 6e-6, 18e-6, 0.3e-6, 0},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/channels/model-pricing?model="+tc.model, nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			var body struct {
+				Data struct {
+					Found     bool     `json:"found"`
+					Input     float64  `json:"input_price"`
+					Output    float64  `json:"output_price"`
+					CacheRead float64  `json:"cache_read_price"`
+					Write1h   *float64 `json:"cache_write_1h_price"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			require.True(t, body.Data.Found)
+			require.InDelta(t, tc.input, body.Data.Input, 1e-12)
+			require.InDelta(t, tc.output, body.Data.Output, 1e-12)
+			require.InDelta(t, tc.cache, body.Data.CacheRead, 1e-12)
+			if tc.write1h == 0 {
+				require.Nil(t, body.Data.Write1h)
+			} else {
+				require.NotNil(t, body.Data.Write1h)
+				require.InDelta(t, tc.write1h, *body.Data.Write1h, 1e-12)
+			}
+		})
+	}
 }

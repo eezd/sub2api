@@ -27,6 +27,7 @@ const (
 // separate from the final outbound request tier until usage recording resolves
 // the billable tier for the selected credential protocol.
 type upstreamResponseModelObserver struct {
+	search         *nativeSearchObservation
 	astraCompleted bool
 	astraHasText   bool
 	first          string
@@ -72,6 +73,10 @@ func normalizeObservedUpstreamResponseModel(model string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType string) {
+	if o == nil {
+		return
+	}
+	o.search.observeOpenAI(payload, eventType)
 	switch eventType {
 	case "response.output_text.delta":
 		o.astraHasText = o.astraHasText || strings.TrimSpace(gjson.GetBytes(payload, "delta").String()) != ""
@@ -81,9 +86,11 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 	case "response.failed", "response.incomplete", "error":
 		o.astraCompleted = false
 	}
-	model := firstValidTrimmedGJSONString(payload, "response.model", "model")
 	terminal := isUpstreamResponseModelTerminalEvent(eventType)
-	o.Observe(model, terminal)
+	if jsonMayContain(payload, sseModelFieldBytes) {
+		model := firstValidTrimmedGJSONString(payload, "response.model", "model")
+		o.Observe(model, terminal)
+	}
 	// Compatible upstreams may declare the actual tier without repeating model
 	// on the terminal event. Tier observation is independent of model presence.
 	// Non-terminal Responses API events echo the requested tier rather than the
@@ -97,6 +104,10 @@ func (o *upstreamResponseModelObserver) ObserveOpenAI(payload []byte, eventType 
 }
 
 func (o *upstreamResponseModelObserver) ObserveAnthropic(payload []byte) {
+	if o == nil {
+		return
+	}
+	o.search.observeQwen(payload)
 	model := firstValidTrimmedGJSONString(payload, "message.model", "model")
 	o.Observe(model, false)
 	// usage.speed travels with the message object (message_start in streams,
@@ -169,12 +180,19 @@ func normalizeObservedAnthropicSpeed(raw string) string {
 }
 
 func (o *upstreamResponseModelObserver) ObserveGemini(payload []byte) {
+	if o == nil {
+		return
+	}
 	model := firstValidTrimmedGJSONString(
 		payload,
 		"modelVersion",
 		"response.modelVersion",
 		"response.response.modelVersion",
 	)
+	if o.search != nil && model != "" {
+		o.search.family = geminiSearchFamily(model)
+	}
+	o.search.observeGemini(payload)
 	// Gemini streaming has no universal terminal event carrying modelVersion;
 	// treating each declaration as terminal retains the latest chunk.
 	o.Observe(model, true)

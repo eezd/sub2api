@@ -48,6 +48,7 @@ type openAIAgentRecoveryState struct {
 }
 
 type openAIAgentRecoveryRequest struct {
+	codexHTTPHistory
 	omitted400History    bool // one authorized, same-route HTTP 400 history replacement
 	retry400Route        *openAIAgentRecoveryBinding
 	omittedHistory       bool // explicit Beta sanitization; preserve the resulting input and prohibit replay
@@ -55,15 +56,17 @@ type openAIAgentRecoveryRequest struct {
 	previousResponseID   string
 	inputDigest          [32]byte
 	replaySource         []byte // immutable pre-builder source, never a retry's mutable wire
-	nativeInputDigest    [32]byte
 	nativeReplayPrepared bool
 	nativeAccountID      int64
 	replayControlsDigest [32]byte
 	apiControlsDigest    [32]byte
+	controlFingerprints  openAI409ControlFingerprints
+	apiFingerprints      openAI409ControlFingerprints
 	apiInputDigest       [32]byte
 	apiReplayPrepared    bool
 	oauthInputDigest     [32]byte
 	oauthControlsDigest  [32]byte
+	oauthFingerprints    openAI409ControlFingerprints
 	oauthReplayPrepared  bool
 	omittedSource        *openAIAgentRecoveryRequest
 	shadowModel          string // original requested model, independent of account/channel projection
@@ -105,6 +108,11 @@ type openAIAgentRecoveryRequest struct {
 // producer; it cannot prove a provider will accept its own output in the future.
 // Ordinary sticky writes, HTTP 200 and reasoning are not proof.
 func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Context, c *gin.Context, body []byte, sessionHash, model string) context.Context {
+	if s.openAILegacyCompatibility() {
+		// Mask any inherited snapshot; compatibility must not consult or publish
+		// agent-owner records, nor create bound/no-replay state.
+		return context.WithValue(ctx, openAIAgentRecoveryContextKey{}, (*openAIAgentRecoveryRequest)(nil))
+	}
 	request := &openAIAgentRecoveryRequest{groupID: getOpenAIGroupIDFromContext(c), model: model, session: sessionHash}
 	request.disableOwnerBinding = s != nil && s.cfg != nil && s.cfg.Gateway.DisableEncryptedAgentOwnerBinding
 	if request.disableOwnerBinding || (openAI409HasProviderState(body) && s != nil && s.settingService != nil && s.settingService.IsOpenAI409OmitEncryptedHistoryEnabled(ctx)) || openAIAgentRecoveryHTTPUser(c, getAPIKeyIDFromContext(c)) > 0 {
@@ -123,7 +131,11 @@ func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Contex
 		// argument or the connection's initial model after an explicit switch.
 		request.shadowModel = openAIWSRecoveryClientModelFromContext(c)
 	}
-	request.shadowReadableIntent = openAI409HasReadableIntent(body)
+	// This view is local to the unchanged body in this call. Do not retain it
+	// in the recovery snapshot or reuse it after normalization/rebuilding.
+	input := gjson.GetBytes(body, "input")
+	items := input.Array()
+	request.shadowReadableIntent = openAI409InputHasReadableIntent(body, input, items)
 	request.shadowObservation, _ = ctx.Value(openAIReadableShadowContextKey{}).(*openAIReadableShadowObservation)
 	if request.shadowObservation != nil {
 		request.shadowFences = request.shadowObservation.fences
@@ -140,14 +152,14 @@ func (s *OpenAIGatewayService) WithOpenAIAgentMessageRecovery(ctx context.Contex
 		return context.WithValue(ctx, openAIAgentRecoveryContextKey{}, request)
 	}
 	request.items = openAIAgentRecoveryItemDigests(body)
-	request.diagnostics.tools, _ = inspectOpenAIWSCompletedTools(body)
+	request.diagnostics.tools, _ = inspectOpenAIWSCompletedToolInput(items)
 	request.diagnostics.shadow, _ = ctx.Value(openAIRecoveryShadowStateKey{}).(openAIRecoveryShadowState)
 	request.diagnostics.owners = openAIRecoveryOwnerCounts{observed: true, total: len(request.items), unexamined: len(request.items)}
 	if request.preservesHistory() {
 		request.inputDigest = openAIAgentRecoveryInputDigest(body)
 		request.replaySource = append([]byte(nil), body...)
 	}
-	gjson.GetBytes(body, "input").ForEach(func(_, item gjson.Result) bool {
+	input.ForEach(func(_, item gjson.Result) bool {
 		request.toolResult = request.toolResult || isCodexToolCallOutputItemType(item.Get("type").String())
 		return !request.toolResult
 	})
@@ -240,6 +252,13 @@ func (r *openAIAgentRecoveryRequest) preservesHistory() bool {
 	return r != nil && (r.omitted400History || r.omittedHistory || (r.disableOwnerBinding && len(r.items) > 0))
 }
 
+func (r *openAIAgentRecoveryRequest) configureCodexHistory(opts *codexOAuthTransformOptions, httpTransport bool) {
+	opts.PreserveReadableReplay = r.preservesHistory()
+	if httpTransport && r != nil && r.nativeReplayPrepared && !r.omittedHistory && !r.omitted400History && !r.disallowLearning {
+		opts.protectedHistory = &r.codexHTTPHistory
+	}
+}
+
 func openAIAgentRecoveryPreservesHistory(ctx context.Context) bool {
 	return openAIAgentRecoveryFromContext(ctx).preservesHistory()
 }
@@ -253,15 +272,11 @@ func openAIAgentRecoveryInputDigest(body []byte) [32]byte {
 	if decoder.Decode(&value) != nil {
 		return [32]byte{}
 	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
-		return [32]byte{}
-	}
-	return sha256.Sum256(canonical)
+	return openAIAgentRecoveryInputValueDigest(value)
 }
 
 func (s *OpenAIGatewayService) preserveOpenAIAgentHistory(body []byte) bool {
-	return s != nil && s.cfg != nil && s.cfg.Gateway.DisableEncryptedAgentOwnerBinding && len(openAIAgentRecoveryItemDigests(body)) > 0
+	return s != nil && !s.openAILegacyCompatibility() && s.cfg != nil && s.cfg.Gateway.DisableEncryptedAgentOwnerBinding && len(openAIAgentRecoveryItemDigests(body)) > 0
 }
 
 func openAIAgentRecoveryItemDigests(body []byte) [][32]byte {
@@ -326,7 +341,7 @@ func openAIAgentCompletedResponse(body []byte, nested bool) bool {
 	if !utf8.Valid(body) || !openAIEncryptedJSONUnambiguous(body) {
 		return false
 	}
-	response := gjson.ParseBytes(body)
+	response := gjson.Parse(openAIWSPayloadStringView(body))
 	if nested {
 		response = response.Get("response")
 	}
@@ -486,20 +501,29 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Con
 		return noop, openAIAgentRecoveryRefusal(ctx, "body_unreadable")
 	}
 	expectedInput, expectedControls := request.inputDigest, request.replayControlsDigest
+	expectedFingerprints, fingerprintSource := request.controlFingerprints, "original_replay"
 	if request.nativeReplayPrepared && !request.omittedHistory {
 		if request.nativeAccountID != account.ID {
 			return noop, openAIAgentRecoveryRefusal(ctx, "route_identity")
 		}
 		expectedInput = request.nativeInputDigest
+		if request.nativeInstructions != "" {
+			instructions := gjson.GetBytes(body, "instructions")
+			if instructions.Type != gjson.String || instructions.String() != request.nativeInstructions {
+				return noop, openAIAgentRecoveryRefusal(ctx, "input_integrity")
+			}
+		}
 	}
 	if request.omittedHistory && account.IsOpenAIApiKey() && request.apiReplayPrepared {
 		expectedInput, expectedControls = request.apiInputDigest, request.apiControlsDigest
+		expectedFingerprints, fingerprintSource = request.apiFingerprints, "api_key_replay"
 	}
 	if request.omittedHistory && account.UsesOpenAICodexProtocol() {
 		if !request.oauthReplayPrepared {
 			return noop, openAIAgentRecoveryError("wire_changed")
 		}
 		expectedInput, expectedControls = request.oauthInputDigest, request.oauthControlsDigest
+		expectedFingerprints, fingerprintSource = request.oauthFingerprints, "oauth_replay"
 	}
 	if request.preservesHistory() && openAIAgentRecoveryInputDigest(body) != expectedInput {
 		if request.omittedHistory {
@@ -507,9 +531,14 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Con
 		}
 		return noop, openAIAgentRecoveryRefusal(ctx, "input_integrity")
 	}
-	if request.omittedHistory && (gjson.GetBytes(body, "previous_response_id").Exists() || gjson.GetBytes(body, "conversation").Exists() ||
-		openAI409ControlsDigest(body) != expectedControls) {
-		return noop, openAIRecoveryWireRefusal(ctx, "controls_integrity")
+	if request.omittedHistory {
+		previousResponsePresent := gjson.GetBytes(body, "previous_response_id").Exists()
+		conversationPresent := gjson.GetBytes(body, "conversation").Exists()
+		controlsDigestChanged := openAI409ControlsDigest(body) != expectedControls
+		if previousResponsePresent || conversationPresent || controlsDigestChanged {
+			report := openAI409ControlDiagnostic(body, expectedFingerprints, fingerprintSource, controlsDigestChanged, previousResponsePresent, conversationPresent)
+			return noop, openAIRecoveryControlsWireRefusal(ctx, report)
+		}
 	}
 	if request.previousResponseID != "" && gjson.GetBytes(body, "previous_response_id").String() != request.previousResponseID {
 		return noop, openAIAgentRecoveryError("owner_unavailable")
@@ -708,8 +737,19 @@ func OpenAIAgentToolResultContinuation(ctx context.Context) bool {
 	return r != nil && (r.owner != nil || r.preservesHistory()) && r.toolResult
 }
 
-// Opt-out permits one intact attempt, not automatic cross-account retries or
-// input-rewriting retries. Strict mode retains its existing tool-result rule.
+// A quota rejection precedes execution. An opted-in full-history request can
+// retain its input and use the ordinary account failover budget in that case.
+// Account-owned response pointers and ambiguous failures retain their guards.
+func openAIAgentQuotaFailoverAllowed(ctx context.Context, status int, body []byte) bool {
+	request := openAIAgentRecoveryFromContext(ctx)
+	if request == nil || !request.disableOwnerBinding || request.previousResponseID != "" ||
+		openAI409HasProviderState(request.replaySource) || request.nativeCompaction ||
+		request.omittedHistory || request.omitted400History || status != http.StatusTooManyRequests {
+		return false
+	}
+	return isOpenAIQuotaExhaustedResponse(body)
+}
+
 func OpenAIAgentRecoveryNoReplay(ctx context.Context) bool {
 	return OpenAIAgentToolResultContinuation(ctx) || openAIAgentRecoveryPreservesHistory(ctx)
 }

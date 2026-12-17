@@ -1,8 +1,8 @@
 # 贡献指南
 
-本指南适用于 [eezd/sub2api](https://github.com/eezd/sub2api)。欢迎提交可复现的 Bug、功能建议、文档修正、测试和代码改进。中文或英文均可，保留错误消息、字段名和命令的原文。
+本指南适用于 [ranxi2001/sub2api](https://github.com/ranxi2001/sub2api)。欢迎提交可复现的 Bug、功能建议、文档修正、测试和代码改进。中文或英文均可，保留错误消息、字段名和命令的原文。
 
-Gitea 切换验收后，日常开发从私有主仓库的 `dev` 起步，`main` 只接收已审查的稳定提交并托管发布控制。GitHub 的公开 `production`、已有安装和发布记录继续保留，不推送开发分支。迁移尚未完成的 checkout 不要自行改写现有远端；以维护者确认的切换状态为准。上游代码按需引入；不要把 PR 发到上游 `main`。运维 CLI、监控及生产部署脚本属于 sub2api-operate。
+本 fork 以 `production` 为默认开发和 PR 目标分支，按需引入 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的更新。提交前核实仓库与 base 分支，避免把 PR 发到上游 `main`。运维 CLI、监控及生产部署脚本属于 [sub2api-operate](https://github.com/ranxi2001/sub2api-operate)，应用源码改动提交到本仓库。
 
 ## Agent 使用建议与披露
 
@@ -20,7 +20,7 @@ Gitea 切换验收后，日常开发从私有主仓库的 `dev` 起步，`main` 
 
 ## 选择合适的入口
 
-从 [Issue 选择页](https://github.com/eezd/sub2api/issues/new/choose) 选择表单：
+从 [Issue 选择页](https://github.com/ranxi2001/sub2api/issues/new/choose) 选择表单：
 
 | 类型 | 适用情况 | 重点提供 |
 | --- | --- | --- |
@@ -129,7 +129,7 @@ printf '证据保存在 %s；人工脱敏后只分享必要片段。\n' "$repro_
 
 建议按“已观察 / 已验证 / 待验证 / 无法验证的原因”记录排查。对照实验一次改变一个条件，例如客户端版本、stream 开关、代理或通道；记录操作和结果，不要将一次重试成功写成已修复。
 
-上游 Issue #141 可参考其证据组织方式：记录实际构建、带时区的请求明细、日志关联和证据范围，并将未确定的原因单独说明。它是一份历史事件排查记录，不能直接当作现成的最小复现；提交类似问题仍需要补充可获得的触发条件和样例。
+[Issue #141](https://github.com/ranxi2001/sub2api/issues/141) 可参考其证据组织方式：记录实际构建、带时区的请求明细、日志关联和证据范围，并将未确定的原因单独说明。它是一份历史事件排查记录，不能直接当作现成的最小复现；提交类似问题仍需要补充可获得的触发条件和样例。
 
 ## 脱敏与安全报告
 
@@ -150,12 +150,15 @@ printf '证据保存在 %s；人工脱敏后只分享必要片段。\n' "$repro_
 
 ### 分支与范围
 
-Gitea 完成切换并授予访问权限后，从该主仓库的 `dev` 建立功能分支；已有 checkout 先确认远端和未提交改动。
+Fork 本仓库后，下面示例中的 `origin` 是自己的 fork，`project` 指向本项目。已有 checkout 先检查 `git remote -v`；不要覆盖已有远端或未提交修改。
 
 ```bash
-git clone https://git.134333.xyz/eezd/sub2api.git
+# 将 YOUR_GITHUB_LOGIN 替换为自己的 GitHub 用户名。
+git clone https://github.com/YOUR_GITHUB_LOGIN/sub2api.git
 cd sub2api
-git switch -c fix/describe-the-change origin/dev
+git remote add project https://github.com/ranxi2001/sub2api.git
+git fetch project production
+git switch -c fix/describe-the-change project/production
 ```
 
 每个 PR 聚焦一个问题。说明请求路径、账号类型、配置默认值、兼容性和用户可见变化。协议、调度、计费、权限、重试和数据库改动需要对应的边界验证；不要顺手调整无关行为或格式。
@@ -182,9 +185,13 @@ git switch -c fix/describe-the-change origin/dev
 
 隐藏记录的边界是当前浏览器、当前管理员的 `localStorage`；不自动解析 Release 版本或发布说明，不承诺跨浏览器或服务端同步。新功能 PR 应提供上述验收的回归证据；纯规范文档 PR 应说明未执行运行时测试及原因。
 
+### 新模型价卡与能力同步
+
+新增或升级模型不能只核对价格。须同步检查推理强度及别名归一、协议转换后的最终模型和 effort、请求/实际用量记录、模型目录与接入配置；保留显式分组策略，并为不支持的型号、服务档位和优惠继承添加反例。回归至少覆盖最高推理档位经转发后仍正确记录；仅查价成功不能作为模型接入完成的证据。
+
 ### 环境与依赖
 
-工具链以当前 checkout 的 [backend/go.mod](backend/go.mod)、[发布构建环境](deploy/Dockerfile.release-builder)、[frontend/package.json](frontend/package.json) 和锁文件为准。本指南编写时，后端 CI 使用 Go 1.27.4 与 golangci-lint v2.14.0；前端要求 Node.js >=22，CI 使用 Node.js 22 和 pnpm 9，与锁定的 vue-i18n / @intlify/message-compiler 11.4.16（Node.js >=22）一致，frontend/package.json 的 engines 与所有前端工作流保持一致；Docker 前端构建阶段使用 Node.js 24。版本要求变化时一并更新说明，不沿用旧教程中的最低版本。
+工具链以当前 checkout 的 [backend/go.mod](backend/go.mod)、[CI](.github/workflows/backend-ci.yml)、[frontend/package.json](frontend/package.json) 和锁文件为准。本指南编写时，后端 CI 使用 Go 1.27.5 与 golangci-lint v2.14.0；前端要求 Node.js >=22，CI 使用 Node.js 22 和 pnpm 9，与锁定的 vue-i18n / @intlify/message-compiler 11.4.16（Node.js >=22）一致，frontend/package.json 的 engines 与所有前端工作流保持一致；Docker 前端构建阶段使用 Node.js 24。版本要求变化时一并更新说明，不沿用旧教程中的最低版本。
 
 运行应用需要独立的 PostgreSQL/Redis 测试环境，配置与初始化方式见 [部署说明](deploy/README.md)。部分集成测试通过 testcontainers 启动依赖，需要可用的 Docker；缺少 Docker 或测试环境变量可能导致用例跳过，检查日志中的 skip 信息，不能仅凭退出码声称全部覆盖。
 
@@ -212,7 +219,11 @@ pnpm --dir frontend run dev
 
 ### CI 工作流维护
 
-[旧 GitHub 工作流](.github/workflow-archive/legacy-github-actions)及[检查矩阵](.github/ci/README.md)不再执行，保留为历史参考。Gitea 切换完成后不再依靠 GitHub 自动检查或发版；按下表运行实际改动所需的本地检查。Gitea [手动发布工作流](.gitea/workflows/sub2api-manual-release.yml)仅由维护者经 `release.sh` 手动调度，不随 PR、push 或 tag 自动运行。运行条件与发布边界见 [Gitea 发布指南](deploy/GITEA_RELEASE.md)。
+主 CI 按[改动范围与成功证据](.github/ci/README.md)选择 job；未变化部分不重复执行。纯文档或触发规则改动不跑应用全量检查，手动/tag/定时验证保留全量入口。
+
+主前端 CI 固定使用 GitHub 托管的 `ubuntu-latest`，通过 `NODE_OPTIONS=--max-old-space-size=6144` 为类型检查和关键测试提供 6 GiB Node 堆上限。`SUB2API_SUPPLEMENTARY_RUNNER` 仅用于发布辅助、Prism adapter 和前端安全检查，不再影响主前端任务的运行位置。
+
+主 CI、安全扫描、多机部署验收和 VIP 入账回归在 PR、`production` 推送及 `v*` tag 上运行，也支持手动触发；功能分支推送由 PR 检查覆盖，避免同一提交重复运行这些检查。新的 PR 提交会取消该 PR 旧提交的同名工作流，production/tag 验证不主动取消。
 
 可复用的回归测试优先进入现有测试集或按路径触发的工作流。为单次 PR 添加的固定基线 RED/GREEN、截图和试用构建应在完成后移入[历史 CI 归档](.github/workflow-archive/README.md)，避免长期绑定已合并分支或为无关 PR 创建跳过的检查。归档只移走工作流入口，测试源码和取证脚本继续保留。
 
@@ -254,7 +265,7 @@ UI 改动补充可复核的前后截图、交互步骤与相关语言覆盖；�
 
 1. 标题概括用户可见的改动，可使用 `fix:`、`feat:`、`docs:` 或 `test:`。按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 填写问题、行为变化、复现/验收、实际验证、兼容性和文档变化；小型文档 PR 可简化不适用的小节。
 2. 完整解决某个 Issue 才写 `Fixes #编号`；部分修复、调查或补充文档用 `Refs #编号`。汇总 Issue 中的其他问题仍未解决时，不应自动关闭整个 Issue。
-3. 自查后只提交相关文件。切换完成后向 Gitea 的功能分支推送，选择 `dev` 作为 PR base；`main` 的稳定提交由维护者在审查后推进。不要推送 GitHub 分发分支。
+3. 自查后只提交相关文件，推送自己的功能分支，在 GitHub 选择本项目 `production` 作为 base。不要直接向生产分支推送未经审查的改动。
 4. 根据审查意见在原 PR head 追加修复提交，保留原作者提交及上下文。不要先合并再补修复来绕开分支权限；没有写权限时保留补丁并说明具体阻碍。
 5. 追加提交或解决冲突后重新运行受影响检查，CI 结果应对应当前 head。将失败、跳过和未运行项写清楚；没有真实验证过的结论不要标记为通过。
 6. 涉及配置、API 或迁移时说明默认值、升级步骤、旧数据兼容和回滚限制。数据库迁移不能仅靠回退二进制撤销。

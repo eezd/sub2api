@@ -232,21 +232,29 @@ type OpenAIUsage struct {
 	// upstream. Missing counters must never become zero-cache protection samples.
 	CacheReadKnown bool `json:"-"`
 	// Preserve request modality when a terminal usage omits earlier media details.
-	cacheReadMediaObserved      bool
-	InputTokens                 int `json:"input_tokens"`
-	ImageInputTokens            int `json:"image_input_tokens,omitempty"`
-	ImageCacheReadTokens        int `json:"image_cache_read_tokens,omitempty"`
-	OutputTokens                int `json:"output_tokens"`
-	CacheCreation30mInputTokens int `json:"cache_creation_30m_input_tokens,omitempty"`
-	CacheCreation12hInputTokens int `json:"cache_creation_12h_input_tokens,omitempty"`
-	CacheCreationInputTokens    int `json:"cache_creation_input_tokens,omitempty"`
-	CacheReadInputTokens        int `json:"cache_read_input_tokens,omitempty"`
-	ImageOutputTokens           int `json:"image_output_tokens,omitempty"`
+	cacheReadMediaObserved          bool
+	InputTokens                     int `json:"input_tokens"`
+	ImageInputTokens                int `json:"image_input_tokens,omitempty"`
+	ImageCacheReadTokens            int `json:"image_cache_read_tokens,omitempty"`
+	OutputTokens                    int `json:"output_tokens"`
+	CacheCreation30mInputTokens     int `json:"cache_creation_30m_input_tokens,omitempty"`
+	CacheCreation12hInputTokens     int `json:"cache_creation_12h_input_tokens,omitempty"`
+	CacheCreationInputTokens        int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens            int `json:"cache_read_input_tokens,omitempty"`
+	ImageOutputTokens               int `json:"image_output_tokens,omitempty"`
+	CacheCreation5mTokens           int `json:"cache_creation_5m_tokens,omitempty"`
+	CacheCreation1hTokens           int `json:"cache_creation_1h_tokens,omitempty"`
+	cacheCreationInputTokensPresent bool
 }
 
 // OpenAIForwardResult represents the result of forwarding
 type OpenAIForwardResult struct {
-	AuthConnectionID string
+	FundingLeaseID string `json:"-"`
+	// Populated only by server-side asynchronous task settlement.
+	AgentPricing         *AgentBillingSnapshot `json:"-"`
+	AgentPricingCaptured bool                  `json:"-"`
+	SLAExcluded          bool                  // A metered rejection must not become a successful SLA request.
+	AuthConnectionID     string
 	// RegionalMetered prevents the legacy asynchronous path from double charging.
 	RegionalMetered bool
 	RequestID       string
@@ -331,7 +339,11 @@ type OpenAIForwardResult struct {
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
 	// MiniMaxH3BaseCost is a server-only create-time tariff snapshot in USD.
-	MiniMaxH3BaseCost *float64
+	MiniMaxH3BaseCost       *float64
+	VideoTaskTerminalStatus string
+	VideoTaskReceiptBody    []byte `json:"-"`
+	WanBilledSeconds        float64
+	WanBaseCost             *float64
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int
@@ -342,6 +354,8 @@ type OpenAIForwardResult struct {
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
+	wsReplayOutputComplete       bool
+	wsReplayOutputsComplete      bool
 	wsAccountFailoverReplayInput []json.RawMessage
 	// Local stream-read timeout is not an observed upstream terminal event.
 	// Keep observed partial usage without reporting a successful generation.
@@ -602,6 +616,7 @@ type OpenAIGatewayService struct {
 	openaiWSSessionPreemptions     openAIWSSessionPreemptRegistry
 	openaiAccountStats             *openAIAccountRuntimeStats
 	openaiModelTransient           *openAIAccountModelTransientState
+	mediaCapabilities              openAIMediaCapabilityCache
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
@@ -620,6 +635,7 @@ type OpenAIGatewayService struct {
 	codexSnapshotThrottle               *accountWriteThrottle
 	codexSnapshotMu                     sync.Mutex
 	codexSnapshotClosed                 bool
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	openAIModelsCache                   openAIModelsCache
 	excelBPSModelsCache                 openAIModelsCache
 	openaiCompatSessionResponses        sync.Map
@@ -745,9 +761,7 @@ func NewOpenAIGatewayService(
 	for _, option := range options {
 		option(svc)
 	}
-	if registrar, ok := httpUpstream.(interface{ SetAstraTicketLifecycle(AstraTicketLifecycle) }); ok {
-		registrar.SetAstraTicketLifecycle(svc)
-	}
+
 	svc.logOpenAIWSModeBootstrap()
 	svc.StartOpenAICodexTicketHarvester()
 	return svc
@@ -807,6 +821,11 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
+	if openAICompositePoolActive(ctx) {
+		return checkCompositePoolChannelPricingRestriction(ctx, func(candCtx context.Context) bool {
+			return s.checkChannelPricingRestriction(candCtx, groupID, requestedModel)
+		})
+	}
 	mapping := s.channelService.ResolveChannelMapping(ctx, *groupID, requestedModel)
 	billingModel := billingModelForRestriction(mapping.BillingModelSource, requestedModel, mapping.MappedModel)
 	if billingModel == "" {
@@ -816,14 +835,28 @@ func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Contex
 }
 
 func (s *OpenAIGatewayService) isUpstreamModelRestrictedByChannel(ctx context.Context, groupID int64, account *Account, requestedModel string, requireCompact bool) bool {
-	if s.channelService == nil {
+	if s.channelService == nil || account == nil {
 		return false
 	}
+	poolActive := openAICompositePoolActive(ctx)
 	if compactForwardModel, ok := openAIForwardModelFromContext(ctx); ok {
-		requestedModel = compactForwardModel.model
+		if !poolActive {
+			requestedModel = compactForwardModel.model
+		}
 		requireCompact = compactForwardModel.useCompactModelMapping
 	}
-	upstreamModel := resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+	if poolActive && account.Platform != "" {
+		ctx = WithResolvedTargetPlatform(ctx, account.Platform)
+		if mapping := s.channelService.ResolveChannelMapping(ctx, groupID, requestedModel); mapping.Mapped {
+			requestedModel = mapping.MappedModel
+		}
+	}
+	var upstreamModel string
+	if account.Platform == PlatformAntigravity {
+		upstreamModel = mapAntigravityModel(account, requestedModel)
+	} else {
+		upstreamModel = resolveOpenAIAccountUpstreamModelForRequest(account, requestedModel, requireCompact)
+	}
 	if upstreamModel == "" {
 		return false
 	}
@@ -867,6 +900,7 @@ func (s *OpenAIGatewayService) getCodexSnapshotThrottle() *accountWriteThrottle 
 
 func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 	return &billingDeps{
+		cfg:                   s.cfg,
 		accountRepo:           s.accountRepo,
 		userRepo:              s.userRepo,
 		userSubRepo:           s.userSubRepo,
