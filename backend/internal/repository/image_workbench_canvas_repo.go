@@ -30,7 +30,7 @@ func (r *imageWorkbenchRepository) Canvases(ctx context.Context, uid int64, page
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []service.WorkbenchCanvasSummary{}
 	for rows.Next() {
 		var c service.WorkbenchCanvasSummary
@@ -48,7 +48,7 @@ func (r *imageWorkbenchRepository) SaveCanvas(ctx context.Context, uid int64, id
 	if err != nil {
 		return c, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = workbenchUserLock(ctx, tx, uid); err != nil {
 		return c, err
 	}
@@ -111,7 +111,7 @@ func (r *imageWorkbenchRepository) DeleteCanvas(ctx context.Context, uid int64, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = workbenchUserLock(ctx, tx, uid); err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (r *imageWorkbenchRepository) WorkbenchKeys(ctx context.Context, uid int64)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []service.WorkbenchKey{}
 	for rows.Next() {
 		var k service.WorkbenchKey
@@ -157,7 +157,7 @@ func (r *imageWorkbenchRepository) CanvasQuotas(ctx context.Context, page int, s
 	if err != nil {
 		return out, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE deleted_at IS NULL AND (strpos(lower(email),lower($1))>0 OR $1='')`, search).Scan(&out.Total); err != nil {
 		return out, err
 	}
@@ -168,13 +168,12 @@ func (r *imageWorkbenchRepository) CanvasQuotas(ctx context.Context, page int, s
 	for rows.Next() {
 		var q service.WorkbenchQuota
 		if err = rows.Scan(&q.UserID, &q.Email, &q.UsedBytes, &q.ReservedBytes, &q.StorageBytes); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return out, err
 		}
 		out.Items = append(out.Items, q)
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
 		return out, err
 	}
@@ -185,7 +184,7 @@ func (r *imageWorkbenchRepository) SetCanvasQuota(ctx context.Context, actor, ui
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = workbenchUserLock(ctx, tx, uid); err != nil {
 		return err
 	}

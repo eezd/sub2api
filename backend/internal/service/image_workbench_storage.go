@@ -81,7 +81,7 @@ func (s *workbenchObjectStorage) open(a WorkbenchAsset) (WorkbenchReadSeekCloser
 	if err != nil {
 		return nil, ErrWorkbenchStorage
 	}
-	defer out.Body.Close()
+	defer func() { _ = out.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(out.Body, WorkbenchFileLimit+1))
 	if err != nil || int64(len(data)) != a.Size {
 		return nil, ErrWorkbenchStorage

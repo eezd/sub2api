@@ -479,13 +479,12 @@ func (r *imageWorkbenchRepository) Delete(ctx context.Context, uid int64, id str
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		draftIDs = append(draftIDs, id)
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
 		return err
 	}
