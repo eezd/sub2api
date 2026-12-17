@@ -93,7 +93,7 @@ type WorkbenchUsage struct {
 
 // 所有读写均按用户隔离，文件回调在配额事务内执行。
 type ImageWorkbenchRepository interface {
-	WorkbenchCanvasRepository
+	WorkbenchKeys(context.Context, int64) ([]WorkbenchKey, error)
 	Usage(context.Context, int64) (WorkbenchUsage, error)
 	List(context.Context, int64, int) ([]WorkbenchJob, error)
 	Get(context.Context, int64, string) (WorkbenchJob, error)

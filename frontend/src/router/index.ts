@@ -600,7 +600,6 @@ const routes: RouteRecordRaw[] = [
       descriptionKey: 'admin.users.description'
     }
   },
-  { path: '/admin/canvas-quotas', name: 'AdminCanvasQuotas', component: () => import('@/views/admin/CanvasQuotasView.vue'), meta: { requiresAuth: true, requiresAdmin: true, title: 'Canvas quotas', titleKey: 'imageWorkbench.admin.title' } },
   {
     path: '/admin/media-generation',
     name: 'AdminMediaGeneration',

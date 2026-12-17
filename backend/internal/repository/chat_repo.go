@@ -16,7 +16,7 @@ type chatRepository struct{ db *sql.DB }
 func NewChatRepository(db *sql.DB) service.ChatRepository { return &chatRepository{db: db} }
 
 const chatConversationColumns = `id, title, api_key_id, model, deleting, updated_at`
-const chatAttachmentColumns = `id, conversation_id, message_id, filename, mime_type, size, extracted_text`
+const chatAttachmentColumns = `id, conversation_id, message_id, filename, mime_type, size, extracted_text, storage_backend, object_key`
 
 func scanChatConversation(row interface{ Scan(...any) error }) (service.ChatConversation, error) {
 	var c service.ChatConversation
@@ -28,7 +28,7 @@ func scanChatConversation(row interface{ Scan(...any) error }) (service.ChatConv
 }
 func scanChatAttachment(row interface{ Scan(...any) error }) (service.ChatAttachment, error) {
 	var a service.ChatAttachment
-	err := row.Scan(&a.ID, &a.ConversationID, &a.MessageID, &a.Filename, &a.MimeType, &a.Size, &a.ExtractedText)
+	err := row.Scan(&a.ID, &a.ConversationID, &a.MessageID, &a.Filename, &a.MimeType, &a.Size, &a.ExtractedText, &a.StorageBackend, &a.ObjectKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = service.ErrChatNotFound
 	}
@@ -186,7 +186,7 @@ func (r *chatRepository) AddAttachment(ctx context.Context, uid int64, a service
 	if used+a.Size+int64(len(a.ExtractedText)) > service.ChatStorageLimit {
 		return service.ErrChatStorage
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO chat_attachments(id,conversation_id,user_id,filename,mime_type,size,extracted_text) VALUES($1,$2,$3,$4,$5,$6,$7)`, a.ID, a.ConversationID, uid, a.Filename, a.MimeType, a.Size, a.ExtractedText); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO chat_attachments(id,conversation_id,user_id,filename,mime_type,size,extracted_text,storage_backend,object_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, a.ID, a.ConversationID, uid, a.Filename, a.MimeType, a.Size, a.ExtractedText, chatStorageBackend(a), a.ObjectKey); err != nil {
 		return err
 	}
 	if err = persist(); err != nil {
@@ -360,4 +360,12 @@ func (r *chatRepository) SaveReply(ctx context.Context, uid int64, cid, mid stri
 		return err
 	}
 	return tx.Commit()
+}
+
+// 历史内部调用构造的附件保留本地语义；公开上传始终显式使用 S3。
+func chatStorageBackend(a service.ChatAttachment) string {
+	if a.StorageBackend == "" {
+		return "local"
+	}
+	return a.StorageBackend
 }

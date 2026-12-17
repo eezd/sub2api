@@ -52,7 +52,7 @@ func workbenchUsage(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, uid int64) (service.WorkbenchUsage, error) {
 	var u service.WorkbenchUsage
-	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT SUM(size+metadata_bytes) FROM image_workbench_assets WHERE user_id=$1),0)+COALESCE((SELECT SUM(logical_bytes) FROM image_workbench_canvases WHERE user_id=$1),0)+COALESCE((SELECT SUM(metadata_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT SUM(reserved_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT storage_bytes FROM image_workbench_quotas WHERE user_id=$1),100000000)`, uid).Scan(&u.UsedBytes, &u.ReservedBytes, &u.StorageBytes)
+	err := q.QueryRowContext(ctx, `SELECT COALESCE((SELECT SUM(size+metadata_bytes) FROM image_workbench_assets WHERE user_id=$1),0)+COALESCE((SELECT SUM(metadata_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT SUM(reserved_bytes) FROM image_workbench_jobs WHERE user_id=$1),0),COALESCE((SELECT storage_bytes FROM image_workbench_quotas WHERE user_id=$1),100000000)`, uid).Scan(&u.UsedBytes, &u.ReservedBytes, &u.StorageBytes)
 	return u, err
 }
 func (r *imageWorkbenchRepository) Usage(ctx context.Context, uid int64) (service.WorkbenchUsage, error) {
@@ -197,11 +197,7 @@ func (r *imageWorkbenchRepository) DeleteAsset(ctx context.Context, uid int64, i
 	if err != nil {
 		return err
 	}
-	var referenced bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM image_workbench_canvases WHERE user_id=$1 AND nodes @> $2::jsonb)`, uid, `[{"asset_id":"`+id+`"}]`).Scan(&referenced); err != nil {
-		return err
-	}
-	if !a.Draft || referenced {
+	if !a.Draft {
 		return service.ErrWorkbenchBusy
 	}
 	// 未确认意图已提交时绝不删除对象。失败的草稿保留在列表，可显式重试。
@@ -440,7 +436,7 @@ func (r *imageWorkbenchRepository) Delete(ctx context.Context, uid int64, id str
 	if err = workbenchUserLock(ctx, tx, uid); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets a WHERE a.user_id=$1 AND NOT a.draft AND NOT EXISTS(SELECT 1 FROM image_workbench_canvases c WHERE c.user_id=a.user_id AND c.nodes @> jsonb_build_array(jsonb_build_object('asset_id',a.id::text))) AND a.id IN (SELECT asset_id FROM image_workbench_items WHERE job_id=$2 UNION SELECT asset_id FROM image_workbench_references WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_references r WHERE r.asset_id=a.id AND r.job_id<>$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_items i WHERE i.asset_id=a.id AND i.job_id<>$2)`, uid, id)
+	rows, err := tx.QueryContext(ctx, `SELECT `+workbenchAssetColumns+` FROM image_workbench_assets a WHERE a.user_id=$1 AND NOT a.draft AND a.id IN (SELECT asset_id FROM image_workbench_items WHERE job_id=$2 UNION SELECT asset_id FROM image_workbench_references WHERE job_id=$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_references r WHERE r.asset_id=a.id AND r.job_id<>$2) AND NOT EXISTS(SELECT 1 FROM image_workbench_items i WHERE i.asset_id=a.id AND i.job_id<>$2)`, uid, id)
 	if err != nil {
 		return err
 	}

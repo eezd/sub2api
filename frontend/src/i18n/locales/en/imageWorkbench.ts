@@ -1,12 +1,6 @@
 export default {
   imageWorkbench: {
-    canvas: {
-      title: 'Infinite canvas', projects: 'Projects', unsaved: 'Unsaved canvas', name: 'Project name', new: 'New canvas', save: 'Save', delete: 'Delete canvas', import: 'Import project', add: 'Add to canvas', dirty: 'Unsaved changes', untitled: 'Untitled canvas', reload: 'Reload canvas',
-      importHint: 'Explicitly import an upstream text-only v4 ZIP project. External media and unknown formats are rejected; browser data is never read or overwritten.',
-      discard: 'Discard unsaved canvas changes?', deleteConfirm: 'Delete this canvas? Media used elsewhere will remain.', invalid: 'Invalid project: use a name of 1–100 characters and at most 500 nodes. Imported projects must contain text only.',
-      overQuota: 'Workspace is over its limit. Existing data remains readable and deletable; uploads, imports, generation and storage growth are blocked. You may save changes that do not increase storage.'
-    },
-    admin: { title: 'Infinite canvas management', hint: 'Limits cover canvas data and unique workspace media. Lowering a limit never deletes existing data.', search: 'Search users', user: 'User', usage: 'Used + reserved', limit: 'Capacity (bytes, 0–1 TiB)', actions: 'Actions', lowerWarning: 'This limit is below current usage plus reservations. Data will remain; new storage will be blocked. Continue?', empty: 'No matching users', pages: 'Pagination', previous: 'Previous', next: 'Next', forbidden: 'Administrator access required' },
+    overQuota: 'Workspace is over its limit. Existing data remains readable and deletable; delete some tasks or drafts before uploading or generating.',
 
     loading: 'Loading…',
     fullscreen: 'Full screen', exitFullscreen: 'Exit full screen',

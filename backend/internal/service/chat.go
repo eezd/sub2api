@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/jpeg"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 	_ "golang.org/x/image/webp"
 )
 
@@ -53,6 +56,8 @@ type ChatAttachment struct {
 	MimeType       string  `json:"mime_type"`
 	Size           int64   `json:"size"`
 	ExtractedText  string  `json:"extracted_text"`
+	StorageBackend string  `json:"-"`
+	ObjectKey      string  `json:"-"`
 }
 
 type ChatMessage struct {
@@ -118,6 +123,7 @@ type ChatService struct {
 	repo         ChatRepository
 	dir          string
 	requestLimit int64
+	storage      *workbenchObjectStorage
 }
 
 func NewChatService(repo ChatRepository, cfg *config.Config) *ChatService {
@@ -135,7 +141,7 @@ func NewChatService(repo ChatRepository, cfg *config.Config) *ChatService {
 			limit = configured
 		}
 	}
-	return &ChatService{repo: repo, dir: dir, requestLimit: limit}
+	return &ChatService{repo: repo, dir: dir, requestLimit: limit, storage: newWorkbenchObjectStorageFromEnv()}
 }
 
 func (s *ChatService) List(ctx context.Context, uid int64, page int) ([]ChatConversation, error) {
@@ -164,6 +170,17 @@ func (s *ChatService) Delete(ctx context.Context, uid int64, id string) error {
 	if err != nil {
 		return err
 	}
+	detail, err := s.repo.Get(ctx, uid, id)
+	if err != nil {
+		return err
+	}
+	for _, a := range detail.Attachments {
+		if a.StorageBackend == "s3" {
+			if err := s.storage.removeObject(a.ObjectKey); err != nil {
+				return err
+			}
+		}
+	}
 	// 删除范围仅为已锁定并标记删除的用户会话；同时回收异常退出留下的未登记文件。
 	if err := os.RemoveAll(filepath.Join(s.dir, id)); err != nil {
 		return fmt.Errorf("清理聊天附件失败: %w", err)
@@ -172,6 +189,9 @@ func (s *ChatService) Delete(ctx context.Context, uid int64, id string) error {
 }
 
 func (s *ChatService) Upload(ctx context.Context, uid int64, cid, name, extracted string, r io.Reader) (ChatAttachment, error) {
+	if s.storage == nil {
+		return ChatAttachment{}, ErrWorkbenchStorage
+	}
 	if len(extracted) > ChatTextLimit || !chatTextValid(extracted) {
 		return ChatAttachment{}, infraerrors.BadRequest("CHAT_TEXT_LIMIT", "提取文本必须为有效 UTF-8，且不超过 2 MB")
 	}
@@ -191,18 +211,29 @@ func (s *ChatService) Upload(ctx context.Context, uid int64, cid, name, extracte
 		return ChatAttachment{}, err
 	}
 	a := ChatAttachment{ID: uuid.NewString(), ConversationID: cid, Filename: name, MimeType: mimeType, Size: int64(len(data)), ExtractedText: text}
+	a.StorageBackend = "s3"
+	a.ObjectKey = fmt.Sprintf("chat/%d/%s/%s", uid, cid, a.ID)
+	persistAttempted := false
 	err = s.repo.AddAttachment(ctx, uid, a, func() error {
-		if err := os.MkdirAll(filepath.Join(s.dir, cid), 0700); err != nil {
-			return fmt.Errorf("创建附件目录失败: %w", err)
-		}
-		if err := os.WriteFile(s.path(a), data, 0600); err != nil {
-			return fmt.Errorf("保存附件失败: %w", err)
-		}
-		return nil
+		persistAttempted = true
+		return s.storage.putObject(a.ObjectKey, a.MimeType, data)
 	})
 	if err != nil {
-		if removeErr := os.Remove(s.path(a)); removeErr != nil && !os.IsNotExist(removeErr) {
-			return a, fmt.Errorf("登记附件失败: %w；清理附件失败: %v", err, removeErr)
+		if !persistAttempted {
+			return a, err
+		}
+		// 请求取消可能已使事务回滚，补偿核查必须独立于请求生命周期。
+		// 提交结果不确定时只在确认记录不存在后回收，避免删除已登记对象。
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		_, lookupErr := s.repo.Attachment(lookupCtx, uid, a.ID)
+		if errors.Is(lookupErr, ErrChatNotFound) {
+			if removeErr := s.storage.removeObject(a.ObjectKey); removeErr != nil {
+				logger.FromContext(ctx).Error("聊天附件登记或清理结果待核对", zap.String("attachment_id", a.ID))
+				return a, fmt.Errorf("登记附件失败: %w；清理附件失败: %v", err, removeErr)
+			}
+		} else if lookupErr != nil {
+			logger.FromContext(ctx).Error("聊天附件登记或清理结果待核对", zap.String("attachment_id", a.ID))
 		}
 		return a, err
 	}
@@ -248,10 +279,17 @@ func chatTextExtension(ext string) bool {
 	}
 }
 
-func (s *ChatService) OpenAttachment(ctx context.Context, uid int64, id string) (ChatAttachment, *os.File, error) {
+func (s *ChatService) OpenAttachment(ctx context.Context, uid int64, id string) (ChatAttachment, WorkbenchReadSeekCloser, error) {
 	a, err := s.repo.Attachment(ctx, uid, id)
 	if err != nil {
 		return a, nil, err
+	}
+	if a.StorageBackend == "s3" {
+		data, err := s.storage.readObject(a.ObjectKey, a.Size, ChatFileLimit)
+		if err != nil {
+			return a, nil, err
+		}
+		return a, workbenchMemoryFile{bytes.NewReader(data)}, nil
 	}
 	f, err := os.Open(s.path(a))
 	if err != nil {
@@ -261,6 +299,9 @@ func (s *ChatService) OpenAttachment(ctx context.Context, uid int64, id string) 
 }
 func (s *ChatService) DeleteAttachment(ctx context.Context, uid int64, id string) error {
 	return s.repo.DeleteAttachment(ctx, uid, id, func(a ChatAttachment) error {
+		if a.StorageBackend == "s3" {
+			return s.storage.removeObject(a.ObjectKey)
+		}
 		if err := os.Remove(s.path(a)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("清理附件失败: %w", err)
 		}

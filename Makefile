@@ -225,8 +225,6 @@ test-backend:
 	@$(MAKE) -C backend test
 
 test-frontend:
-	@pnpm --dir frontend run canvas:build
-	@pnpm --dir frontend/infinite-canvas run test
 	@pnpm --dir frontend run lint:check
 	@pnpm --dir frontend run typecheck
 	@pnpm --dir frontend exec vitest run --maxWorkers=2 --minWorkers=1

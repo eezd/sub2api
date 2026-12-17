@@ -17,18 +17,28 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-var ErrWorkbenchStorage = infraerrors.ServiceUnavailable("IMAGE_WORKBENCH_STORAGE", "工作区媒体存储未配置或暂时不可用")
+var ErrWorkbenchStorage = infraerrors.ServiceUnavailable("IMAGE_WORKBENCH_STORAGE", "私有媒体存储配置不完整或暂时不可用")
 
 const workbenchStorageTimeout = 60 * time.Second
 const workbenchS3Endpoint = "https://s3.134333.xyz"
 
-// Only these dedicated environment variables configure private canvas storage.
-// The AWS default credential chain, shared image-storage settings and public URLs are not used.
+// 生图和 Chat 共用私有媒体配置；仅整组新配置未设置时兼容旧配置。
+// 不使用 AWS 默认凭据链，也不生成公开 URL。
 func newWorkbenchObjectStorageFromEnv() *workbenchObjectStorage {
-	bucket := strings.TrimSpace(os.Getenv("CANVAS_S3_BUCKET"))
-	region := strings.TrimSpace(os.Getenv("CANVAS_S3_REGION"))
-	access := os.Getenv("CANVAS_S3_ACCESS_KEY_ID")
-	secret := os.Getenv("CANVAS_S3_SECRET_ACCESS_KEY")
+	prefix := "MEDIA_S3_"
+	configured := false
+	for _, key := range []string{"BUCKET", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"} {
+		if _, ok := os.LookupEnv(prefix + key); ok {
+			configured = true
+		}
+	}
+	if !configured {
+		prefix = "CANVAS_S3_"
+	}
+	bucket := strings.TrimSpace(os.Getenv(prefix + "BUCKET"))
+	region := strings.TrimSpace(os.Getenv(prefix + "REGION"))
+	access := os.Getenv(prefix + "ACCESS_KEY_ID")
+	secret := os.Getenv(prefix + "SECRET_ACCESS_KEY")
 	if bucket == "" || region == "" || access == "" || secret == "" {
 		return nil
 	}
@@ -51,44 +61,60 @@ type WorkbenchReadSeekCloser interface {
 }
 type workbenchMemoryFile struct{ *bytes.Reader }
 
-func (workbenchMemoryFile) Close() error             { return nil }
-func workbenchObjectKey(uid int64, id string) string { return fmt.Sprintf("canvas/%d/%s", uid, id) }
+func (workbenchMemoryFile) Close() error { return nil }
+func workbenchObjectKey(uid int64, id string) string {
+	return fmt.Sprintf("image-workbench/%d/%s", uid, id)
+}
 func (s *workbenchObjectStorage) put(a WorkbenchAsset, data []byte) error {
+	return s.putObject(a.ObjectKey, a.MimeType, data)
+}
+func (s *workbenchObjectStorage) putObject(key, mimeType string, data []byte) error {
 	if s == nil {
 		return ErrWorkbenchStorage
 	}
-	_, err := s.client.PutObject(context.Background(), &s3.PutObjectInput{Bucket: &s.bucket, Key: &a.ObjectKey, ContentType: &a.MimeType, Body: bytes.NewReader(data)})
+	_, err := s.client.PutObject(context.Background(), &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, ContentType: &mimeType, Body: bytes.NewReader(data)})
 	if err != nil {
 		return ErrWorkbenchStorage
 	}
 	return nil
 }
 func (s *workbenchObjectStorage) remove(a WorkbenchAsset) error {
+	return s.removeObject(a.ObjectKey)
+}
+func (s *workbenchObjectStorage) removeObject(key string) error {
 	if s == nil {
 		return ErrWorkbenchStorage
 	}
-	_, err := s.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &s.bucket, Key: &a.ObjectKey})
+	_, err := s.client.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: &s.bucket, Key: &key})
 	if err != nil {
 		return ErrWorkbenchStorage
 	}
 	return nil
 }
 func (s *workbenchObjectStorage) open(a WorkbenchAsset) (WorkbenchReadSeekCloser, error) {
-	if s == nil {
-		return nil, ErrWorkbenchStorage
-	}
-	out, err := s.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: &s.bucket, Key: &a.ObjectKey})
+	data, err := s.readObject(a.ObjectKey, a.Size, WorkbenchFileLimit)
 	if err != nil {
-		return nil, ErrWorkbenchStorage
-	}
-	defer func() { _ = out.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(out.Body, WorkbenchFileLimit+1))
-	if err != nil || int64(len(data)) != a.Size {
-		return nil, ErrWorkbenchStorage
+		return nil, err
 	}
 	mime, w, h, err := workbenchImageInfo(data)
 	if err != nil || mime != a.MimeType || w != a.Width || h != a.Height {
 		return nil, errors.New("工作区媒体内容无效")
 	}
 	return workbenchMemoryFile{bytes.NewReader(data)}, nil
+}
+
+func (s *workbenchObjectStorage) readObject(key string, size, limit int64) ([]byte, error) {
+	if s == nil {
+		return nil, ErrWorkbenchStorage
+	}
+	out, err := s.client.GetObject(context.Background(), &s3.GetObjectInput{Bucket: &s.bucket, Key: &key})
+	if err != nil {
+		return nil, ErrWorkbenchStorage
+	}
+	defer func() { _ = out.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(out.Body, limit+1))
+	if err != nil || int64(len(data)) != size || int64(len(data)) > limit {
+		return nil, ErrWorkbenchStorage
+	}
+	return data, nil
 }

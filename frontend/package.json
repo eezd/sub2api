@@ -4,10 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "canvas:build": "pnpm --dir infinite-canvas install --frozen-lockfile --prod=false && pnpm --dir infinite-canvas run build",
-    "dev": "pnpm run canvas:build && vite --config vite.config.ts",
+    "dev": "vite --config vite.config.ts",
     "check:i18n": "vitest run src/i18n/__tests__/localeKeyCompleteness.spec.ts",
-    "build": "pnpm run canvas:build && pnpm run check:i18n && vue-tsc -b && vite build --config vite.config.ts",
+    "build": "pnpm run check:i18n && vue-tsc -b && vite build --config vite.config.ts",
     "preview": "vite preview",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
     "lint:check": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts",

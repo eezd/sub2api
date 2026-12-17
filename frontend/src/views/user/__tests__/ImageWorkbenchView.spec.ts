@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('@/api/imageWorkbench', () => ({ imageWorkbenchAPI: mocks }))
 vi.mock('vue-i18n', async () => ({ ...(await vi.importActual<typeof import('vue-i18n')>('vue-i18n')), useI18n: () => ({ t: (key: string) => key }) }))
-const options = { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true, CanvasWorkspace: true } } }
+const options = { global: { stubs: { AppLayout: { template: '<div><slot /></div>' }, Icon: true } } }
 const wrappers: ReturnType<typeof mount>[] = []
 const job = (input: WorkbenchInput): WorkbenchJob => ({ id: 'job-1', api_key_id: input.api_key_id, input, status: 'running', deleting: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [{ position: 0, status: 'pending', asset_id: null, error: '', duration_ms: 0 }], assets: [] })
 beforeEach(() => {
@@ -37,8 +37,9 @@ describe('Image workbench', () => {
     mocks.limits.mockResolvedValue({ used_bytes: 101, reserved_bytes: 0, storage_bytes: 100, file_bytes: 20971520, request_bytes: 100000000, item_reservation_bytes: 20975616 })
     const wrapper = await ready()
     expect(mocks.keys).toHaveBeenCalledOnce()
+    expect(wrapper.find('canvas-workspace-stub').exists()).toBe(false)
     expect(wrapper.get('[data-testid=workbench-topbar]').findAll('select')).toHaveLength(3)
-    expect(wrapper.text()).toContain('imageWorkbench.canvas.overQuota')
+    expect(wrapper.text()).toContain('imageWorkbench.overQuota')
     expect(wrapper.get('input[type=file]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid=image-generate]').attributes('disabled')).toBeDefined()
   })
@@ -49,15 +50,6 @@ describe('Image workbench', () => {
     expect(wrapper.get('[data-testid=image-generate]').attributes('disabled')).toBeDefined()
   })
 
-  it('uses a canvas asset as a generation reference through authenticated metadata', async () => {
-    const wrapper = await ready()
-    mocks.assetInfo.mockResolvedValue({ id: 'canvas-asset', filename: 'canvas.png', mime_type: 'image/png', size: 10, width: 1, height: 1, draft: false })
-    wrapper.findComponent({ name: 'CanvasWorkspace' }).vm.$emit('reference', 'canvas-asset'); await flushPromises()
-    expect(mocks.assetInfo).toHaveBeenCalledWith('canvas-asset'); expect(mocks.download).toHaveBeenCalledWith('canvas-asset')
-    mocks.submit.mockRejectedValue({ status: 400, message: 'validation' })
-    await wrapper.get('form').trigger('submit'); await flushPromises()
-    expect(mocks.submit.mock.calls[0][0].reference_ids).toEqual(['canvas-asset'])
-  })
   it('restores its key, model and Gemini protocol after remounting', async () => {
     mocks.models.mockImplementation(async (_key: number, preferred?: string) => ({ ids: ['test-image'], protocol: preferred ?? 'images', native_gemini_available: true }))
     const first = await ready()

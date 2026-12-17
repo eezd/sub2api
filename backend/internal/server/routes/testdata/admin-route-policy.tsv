@@ -215,8 +215,6 @@ PUT	/api/v1/admin/backups/s3-config	secret	admin	route	false	true	-
 POST	/api/v1/admin/backups/s3-config/test	secret	admin	none	false	true	-
 GET	/api/v1/admin/backups/schedule	secret	admin	none	false	true	-
 PUT	/api/v1/admin/backups/schedule	secret	admin	none	false	true	-
-GET	/api/v1/admin/canvas-quotas	read	admin	none	false	true	-
-PUT	/api/v1/admin/canvas-quotas/:id	write	admin	none	false	true	-
 PUT	/api/v1/admin/channel-monitor-mode	write	admin	none	false	true	-
 GET	/api/v1/admin/channel-monitor-templates	read	admin	none	false	true	-
 POST	/api/v1/admin/channel-monitor-templates	write	admin	none	false	true	-

@@ -1,12 +1,6 @@
 export default {
   imageWorkbench: {
-    canvas: {
-      title: '无限画布', projects: '项目', unsaved: '未保存画布', name: '项目名称', new: '新建画布', save: '保存', delete: '删除画布', import: '导入项目', add: '添加到画布', dirty: '有未保存的更改', untitled: '未命名画布', reload: '重新加载画布',
-      importHint: '主动选择上游纯文字 v4 ZIP 项目导入；外部媒体和未知格式会被拒绝，不会读取或覆盖浏览器原数据。',
-      discard: '放弃尚未保存的画布更改？', deleteConfirm: '删除此画布？其他地方使用的媒体会保留。', invalid: '项目无效：名称须为 1–100 个字符，节点最多 500 个；导入项目仅支持纯文字。',
-      overQuota: '工作区已超额。已有数据仍可读取和删除；禁止上传、导入、生成及增加占用的保存，仍可保存不增加空间的修改。'
-    },
-    admin: { title: '无限画布管理', hint: '容量覆盖画布数据和去重后的工作区媒体。下调限额不会删除已有数据。', search: '搜索用户', user: '用户', usage: '已使用 + 预留', limit: '容量（字节，0–1 TiB）', actions: '操作', lowerWarning: '限额低于当前用量与预留之和。原数据将保留，但禁止新增占用。是否继续？', empty: '没有匹配用户', pages: '分页', previous: '上一页', next: '下一页', forbidden: '仅管理员可访问' },
+    overQuota: '工作区已超额。已有数据仍可读取和删除；请先删除部分任务或草稿，再上传或生成。',
 
     loading: '加载中…',
     fullscreen: '全屏工作区', exitFullscreen: '退出全屏',

@@ -23,7 +23,6 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
-    ['canvas workspace quotas', NEW_FEATURE_NOTICES.canvasQuotas],
     ['company teams and white label subsites', NEW_FEATURE_NOTICES.companyCollaboration],
     ["Ollama Cloud", NEW_FEATURE_NOTICES.ollamaCloudPlatform],
     ["Composite account pool", NEW_FEATURE_NOTICES.compositeAccountPool],

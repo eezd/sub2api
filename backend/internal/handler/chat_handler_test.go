@@ -5,6 +5,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,7 @@ func (r *chatHandlerRepository) AddAttachment(_ context.Context, _ int64, a serv
 }
 
 func TestChatHandlerPrivateAttachments(t *testing.T) {
+	chatHandlerS3(t)
 	gin.SetMode(gin.TestMode)
 	repo := &chatHandlerRepository{conversation: uuid.NewString()}
 	cfg := &config.Config{Chat: config.ChatConfig{AttachmentDir: t.TempDir()}}
@@ -65,7 +67,8 @@ func TestChatHandlerPrivateAttachments(t *testing.T) {
 	router(1).ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	_, err = os.Stat(filepath.Join(cfg.Chat.AttachmentDir, repo.conversation, repo.attachment.ID))
-	require.NoError(t, err)
+	require.True(t, os.IsNotExist(err))
+	require.Equal(t, "s3", repo.attachment.StorageBackend)
 	w = httptest.NewRecorder()
 	router(0).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/attachments/"+repo.attachment.ID, nil))
 	require.Equal(t, http.StatusUnauthorized, w.Code)
@@ -83,9 +86,36 @@ func TestChatHandlerPrivateAttachments(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 func TestChatHandlerRejectsOversizedFile(t *testing.T) {
+	chatHandlerS3(t)
 	repo := &chatHandlerRepository{conversation: uuid.NewString()}
 	svc := service.NewChatService(repo, &config.Config{Chat: config.ChatConfig{AttachmentDir: t.TempDir()}})
 	_, err := svc.Upload(context.Background(), 1, repo.conversation, "huge.txt", "", strings.NewReader(strings.Repeat("a", int(service.ChatFileLimit)+1)))
 	require.Error(t, err)
 	require.Empty(t, repo.attachment.ID)
+}
+
+type chatHandlerTransport func(*http.Request) (*http.Response, error)
+
+func (f chatHandlerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func chatHandlerS3(t *testing.T) {
+	t.Helper()
+	for key, value := range map[string]string{"BUCKET": "private-test", "REGION": "test", "ACCESS_KEY_ID": "synthetic", "SECRET_ACCESS_KEY": "synthetic-secret"} {
+		t.Setenv("MEDIA_S3_"+key, value)
+	}
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var data []byte
+	http.DefaultTransport = chatHandlerTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "s3.134333.xyz" {
+			return original.RoundTrip(r)
+		}
+		require.NotEmpty(t, r.Header.Get("Authorization"))
+		require.Empty(t, r.URL.Query().Get("X-Amz-Signature"))
+		if r.Method == http.MethodPut {
+			var err error
+			data, err = io.ReadAll(r.Body)
+			require.NoError(t, err)
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(data)), Request: r}, nil
+	})
 }

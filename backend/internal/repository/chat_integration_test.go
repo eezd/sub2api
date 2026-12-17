@@ -127,17 +127,21 @@ func TestChatQuotaConcurrentUploads(t *testing.T) {
 	_, err = r.Attachment(ctx, b, makeAttachment(1).ID)
 	require.ErrorIs(t, err, service.ErrChatNotFound)
 }
-func TestChatAttachmentLifecycleAndCleanupFailures(t *testing.T) {
+func TestChatLegacyLocalAttachmentLifecycleAndCleanupFailures(t *testing.T) {
 	ctx, r, a, b, key := chatFixture(t)
 	cfg := &config.Config{Chat: config.ChatConfig{AttachmentDir: t.TempDir()}}
 	svc := service.NewChatService(r, cfg)
 	c, err := svc.Create(ctx, a)
 	require.NoError(t, err)
-	_, err = svc.Upload(ctx, b, c.ID, "not-owned.txt", "", strings.NewReader("test"))
-	require.ErrorIs(t, err, service.ErrChatNotFound)
-	file, err := svc.Upload(ctx, a, c.ID, "../../notes.txt", "", strings.NewReader("私有文件"))
+	file := service.ChatAttachment{ID: uuid.NewString(), ConversationID: c.ID, Filename: "notes.txt", MimeType: "text/plain", Size: int64(len("私有文件"))}
+	require.NoError(t, r.AddAttachment(ctx, a, file, func() error {
+		require.NoError(t, os.MkdirAll(filepath.Join(cfg.Chat.AttachmentDir, c.ID), 0700))
+		return os.WriteFile(filepath.Join(cfg.Chat.AttachmentDir, c.ID, file.ID), []byte("私有文件"), 0600)
+	}))
+	legacy, reader, err := svc.OpenAttachment(ctx, a, file.ID)
 	require.NoError(t, err)
-	require.Equal(t, "notes.txt", file.Filename)
+	require.Equal(t, "local", legacy.StorageBackend)
+	require.NoError(t, reader.Close())
 	_, _, err = svc.OpenAttachment(ctx, b, file.ID)
 	require.ErrorIs(t, err, service.ErrChatNotFound)
 	path := filepath.Join(cfg.Chat.AttachmentDir, c.ID, file.ID)
@@ -227,4 +231,67 @@ func TestChatMigrationCoexistsWithLaterUpstreamNumber(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, c.ID, d.Conversation.ID, "自有迁移不得重跑或破坏原有聊天数据")
 	}
+}
+
+func TestChatS3AttachmentMetadataOwnershipAndTransaction(t *testing.T) {
+	ctx, r, uid, other, _ := chatFixture(t)
+	c, err := r.Create(ctx, uid, uuid.NewString())
+	require.NoError(t, err)
+	a := service.ChatAttachment{ID: uuid.NewString(), ConversationID: c.ID, Filename: "new.txt", MimeType: "text/plain", Size: 3, ExtractedText: "new", StorageBackend: "s3", ObjectKey: "chat/synthetic/new"}
+	called := false
+	err = r.AddAttachment(ctx, other, a, func() error { called = true; return nil })
+	require.ErrorIs(t, err, service.ErrChatNotFound)
+	require.False(t, called)
+	require.NoError(t, r.AddAttachment(ctx, uid, a, func() error { return nil }))
+	stored, err := r.Attachment(ctx, uid, a.ID)
+	require.NoError(t, err)
+	require.Equal(t, a, stored)
+	_, err = r.Attachment(ctx, other, a.ID)
+	require.ErrorIs(t, err, service.ErrChatNotFound)
+	fail := errors.New("synthetic S3 failure")
+	a.ID = uuid.NewString()
+	err = r.AddAttachment(ctx, uid, a, func() error { return fail })
+	require.ErrorIs(t, err, fail)
+	_, err = r.Attachment(ctx, uid, a.ID)
+	require.ErrorIs(t, err, service.ErrChatNotFound)
+	used, err := r.StorageUsed(ctx, uid)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, used, "S3失败必须回滚记录和空间占用")
+}
+
+func TestRemoveCanvasMigrationPreservesMediaAndChat(t *testing.T) {
+	ctx := context.Background()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	// 临时表屏蔽公共表，只在回滚事务内验证这次向前迁移的精确数据范围。
+	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE image_workbench_canvases(id TEXT);
+ CREATE TEMP TABLE image_workbench_assets(id TEXT, object_key TEXT);
+ CREATE TEMP TABLE image_workbench_jobs(id TEXT);
+ CREATE TEMP TABLE chat_messages(id TEXT, content TEXT);
+ CREATE TEMP TABLE chat_attachments(id TEXT);
+ INSERT INTO image_workbench_canvases VALUES('remove');
+ INSERT INTO image_workbench_assets VALUES('keep','canvas/7/keep');
+ INSERT INTO image_workbench_jobs VALUES('keep');
+ INSERT INTO chat_messages VALUES('keep','history');
+ INSERT INTO chat_attachments VALUES('keep');`)
+	require.NoError(t, err)
+	content, err := migrations.FS.ReadFile("custom_eezd_20261217_005_remove_canvas_chat_s3.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(content))
+	require.NoError(t, err)
+	var missing bool
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT to_regclass('pg_temp.image_workbench_canvases') IS NULL`).Scan(&missing))
+	require.True(t, missing)
+	var objectKey, backend, attachmentKey, history string
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT object_key FROM image_workbench_assets WHERE id='keep'`).Scan(&objectKey))
+	require.Equal(t, "canvas/7/keep", objectKey)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT storage_backend,object_key FROM chat_attachments WHERE id='keep'`).Scan(&backend, &attachmentKey))
+	require.Equal(t, "local", backend)
+	require.Empty(t, attachmentKey)
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT content FROM chat_messages WHERE id='keep'`).Scan(&history))
+	require.Equal(t, "history", history)
+	var count int
+	require.NoError(t, tx.QueryRowContext(ctx, `SELECT count(*) FROM image_workbench_jobs WHERE id='keep'`).Scan(&count))
+	require.Equal(t, 1, count)
 }

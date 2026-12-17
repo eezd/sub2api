@@ -1,8 +1,5 @@
 import { apiClient } from './client'
 
-export type CanvasNode = { x: number; y: number; width: number; height: number } & ({ text: string; asset_id?: never } | { asset_id: string; text?: never })
-export interface WorkbenchCanvas { id: string; revision: number; name: string; nodes?: CanvasNode[]; updated_at?: string }
-export interface CanvasQuota { user_id: number; email: string; used_bytes: number; reserved_bytes: number; storage_bytes: number }
 export type WorkbenchProtocol = 'images' | 'gemini'
 export type JobStatus = 'running' | 'complete' | 'partial' | 'failed' | 'cancelled' | 'interrupted'
 export interface WorkbenchInput {
@@ -27,11 +24,6 @@ const root = '/image-workbench'
 
 export const imageWorkbenchAPI = {
   async keys() { return (await apiClient.get<{ id: number; name: string }[]>(`${root}/keys`)).data },
-  async canvases(page = 1) { return (await apiClient.get<WorkbenchCanvas[]>(`${root}/canvases`, { params: { page } })).data },
-  async canvas(id: string) { return (await apiClient.get<WorkbenchCanvas>(`${root}/canvases/${encodeURIComponent(id)}`)).data },
-  async createCanvas(input: { name: string; nodes: CanvasNode[] }) { return (await apiClient.post<WorkbenchCanvas>(`${root}/canvases`, input)).data },
-  async saveCanvas(canvas: WorkbenchCanvas) { return (await apiClient.put<WorkbenchCanvas>(`${root}/canvases/${encodeURIComponent(canvas.id)}`, { name: canvas.name, nodes: canvas.nodes, revision: canvas.revision })).data },
-  async deleteCanvas(id: string, revision: number) { await apiClient.delete(`${root}/canvases/${encodeURIComponent(id)}`, { params: { revision } }) },
   async assetInfo(id: string) { return (await apiClient.get<WorkbenchAsset>(`${root}/assets/${encodeURIComponent(id)}/info`)).data },
   async limits() { return (await apiClient.get<WorkbenchLimits>(`${root}/limits`)).data },
   async models(key: number, protocol?: WorkbenchProtocol, signal?: AbortSignal) { return (await apiClient.get<WorkbenchModels>(`${root}/models`, { params: { api_key_id: key, protocol }, signal })).data },
@@ -47,9 +39,4 @@ export const imageWorkbenchAPI = {
   },
   async download(id: string) { return (await apiClient.get<Blob>(`${root}/assets/${id}`, { responseType: 'blob', timeout: 120_000 })).data },
   async removeAsset(id: string) { await apiClient.delete(`${root}/assets/${id}`) }
-}
-
-export const canvasQuotasAPI = {
-  async list(page = 1, search = '') { return (await apiClient.get<{ items: CanvasQuota[]; total: number }>('/admin/canvas-quotas', { params: { page, search } })).data },
-  async update(id: number, storage_bytes: number) { await apiClient.put(`/admin/canvas-quotas/${id}`, { storage_bytes }) }
 }

@@ -40,10 +40,6 @@ func RegisterAdminRoutes(
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
 	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
-	if h.ImageWorkbench != nil {
-		admin.GET("/canvas-quotas", h.ImageWorkbench.CanvasQuotas)
-		admin.PUT("/canvas-quotas/:id", h.ImageWorkbench.SetCanvasQuota)
-	}
 	registerQQBotAdminRoutes(admin, h)
 	if h.Subsite != nil {
 		admin.GET("/collaboration/settings", h.Subsite.Settings)
