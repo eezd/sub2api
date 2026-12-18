@@ -72,6 +72,7 @@ timeout() { if [[ $FAIL_TARGET == preflight ]]; then return 37; fi; }
 bash() { echo lint; }
 pnpm() { if [[ $1 == --version ]]; then echo 9.15.9; else echo "pnpm $*"; fi; }
 make() {
+    [[ $GOFLAGS == -p=1 && $GOMAXPROCS == 3 && $GOMEMLIMIT == 7GiB && $NODE_OPTIONS == --max-old-space-size=6144 ]] || return 38
     echo "make $*"
     for arg in "$@"; do
         if [[ "$arg" == "$FAIL_TARGET" ]]; then return 37; fi
@@ -92,6 +93,10 @@ make() {
                 if target == 'preflight':
                     self.assertNotIn('frontend-install', result.stdout)
                     self.assertNotIn('backend-unit', result.stdout)
+                if target == 'test-frontend':
+                    self.assertNotIn('backend-unit', result.stdout)
+                if target in ('test-unit', 'test-integration'):
+                    self.assertLess(result.stdout.index('frontend-check pass'), result.stdout.index('backend-unit start'))
                 if target != 'test-integration':
                     self.assertNotIn('lint', lines)
                 else:
@@ -247,6 +252,8 @@ class ReleaseBuildTests(unittest.TestCase):
                                    '-h', '127.0.0.1', '-U', 'sub2api')
         self.ready.assert_any_call('docker', 'exec', self.PREFIX + '-redis', 'redis-cli', 'ping')
         candidate, = [args for args in commands if args[:2] == ('docker', 'create')]
+        for limit in ('--memory=10g', '--memory-swap=10g', '--cpus=3'):
+            self.assertIn(limit, candidate)
         self.assertIn('--cap-drop=ALL', candidate)
         self.assertIn('--security-opt=no-new-privileges', candidate)
         self.assertNotIn('--privileged', candidate)

@@ -34,6 +34,7 @@ class ReleaseEngineTests(unittest.TestCase):
         self.fail_at = None
         self.failed = False
         self.ready_failures = 0
+        self.limits = '12884901888\n0\n'
         self.enterContext(patch.object(engine.os, 'readlink', side_effect=lambda path: 'pid:[1]' if path.endswith('/pid') else 'net:[2]'))
         self.enterContext(patch.object(engine, 'stat_is_socket', return_value=True))
         self.enterContext(patch.object(engine.Path, 'exists', autospec=True, side_effect=self.exists))
@@ -80,6 +81,8 @@ class ReleaseEngineTests(unittest.TestCase):
         elif command[0] == 'run':
             labels = dict(command[i + 1].split('=', 1) for i, value in enumerate(command) if value == '--label')
             self.container = {'Config': {'Image': engine.TEST_DOCKER_IMAGE, 'Labels': labels}}
+        elif command[0] == 'exec' and command[2:] == ['cat', '/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.swap.max']:
+            result = self.limits
         elif command[0] == 'exec':
             self.assertIn('test -s /certs/client/ca.pem', command[-1])
             self.assertIn('test -s /certs/client/cert.pem', command[-1])
@@ -128,6 +131,8 @@ class ReleaseEngineTests(unittest.TestCase):
                          f'docker_host=tcp://sub2api-build-123-2:2376\ndocker_tls_verify=1\ndocker_cert_path={root / "certs"}\n')
         command = next(args for args, _ in self.calls if args[1] == 'run')
         self.assertIn(self.NETWORK, command)
+        for limit in ('--memory=12g', '--memory-swap=12g', '--cpus=4', '--cgroupns=private'):
+            self.assertIn(limit, command)
         self.assertEqual(command[-1], engine.TEST_DOCKER_IMAGE)
         self.assertNotIn('-p', command)
         self.assertFalse(any('/var/run/docker.sock:' in value for value in command))
@@ -139,6 +144,17 @@ class ReleaseEngineTests(unittest.TestCase):
         engine.cleanup_parent()
         self.assertEqual(count, len(self.calls))
         self.assertFalse(any('prune' in args for args, _ in self.calls))
+
+    def test_missing_kernel_limits_abort_and_cleanup_before_exposing_engine(self):
+        for limits in ('max\n0', '12884901888\nmax', '12884901888\n1048576'):
+            with self.subTest(limits=limits):
+                self.limits = limits
+                with self.assertRaisesRegex(RuntimeError, 'limit is not enforced'):
+                    engine.bootstrap()
+                self.assertIsNone(self.container)
+                self.assertEqual(self.volumes, {})
+                self.assertFalse((self.temp / 'output').exists())
+                self.assertFalse(any(args[1] == 'cp' for args, _ in self.calls))
 
     def test_certificates_copied_only_after_three_files_and_daemon_ready(self):
         self.ready_failures = 2

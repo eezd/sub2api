@@ -2,6 +2,8 @@
 # Run in the isolated build container, never in the publisher environment.
 set -euo pipefail
 export GOPATH=/tmp/gopath GOCACHE=/tmp/go-cache HOME=/tmp/builder CI=true
+# Keep separate Go compilations from competing for the container's memory budget.
+export GOFLAGS=-p=1 GOMAXPROCS=3 GOMEMLIMIT=7GiB NODE_OPTIONS=--max-old-space-size=6144
 mkdir -p "$HOME/source" /work/output
 cp -R /work/source/. "$HOME/source/"
 cd -- "$HOME/source"
@@ -31,17 +33,10 @@ preflight() {
 }
 
 stage preflight preflight
-# Only checks overlap. Vite writes into backend/internal/web, so build after both lanes.
-(
-    stage frontend-install pnpm --dir frontend install --frozen-lockfile
-    stage frontend-check make test-frontend
-) &
-frontend=$!
-stage backend-unit make -C backend test-unit TEST_FLAGS='-timeout=30m' &
-unit=$!
-# Bash is PID 1 in the disposable candidate. On failure its exit stops the other lane.
-wait -n -p finished "$frontend" "$unit"
-if [[ $finished == "$frontend" ]]; then wait "$unit"; else wait "$frontend"; fi
+# Run memory-intensive stages sequentially. Vite still runs after all Go checks.
+stage frontend-install pnpm --dir frontend install --frozen-lockfile
+stage frontend-check make test-frontend
+stage backend-unit make -C backend test-unit TEST_FLAGS='-timeout=30m'
 stage backend-lint bash -c 'cd backend && golangci-lint run --timeout=30m ./...'
 export SUB2API_TEST_POSTGRES_DSN='postgres://sub2api:fixture@postgres:5432/sub2api_test?sslmode=disable'
 export SUB2API_TEST_REDIS_URL='redis://redis:6379/0'

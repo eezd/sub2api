@@ -62,8 +62,9 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 - 真实 Testcontainers 使用任务专属 privileged 测试 DIND，固定 `docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c`，隔离网络、匿名数据/证书卷，无父证书/socket、宿主端口。privileged DIND 共享内核，不宣称虚拟机沙箱。
 - 仅把测试 daemon 的三份临时客户端证书复制给候选，文件 0444、子目录 0755、scratch 外层 0700。候选连接自身网络别名 `docker:2376`、`/work/test-docker-certs`，`TESTCONTAINERS_HOST_OVERRIDE=docker`；不连接 Runner 父 daemon。
 - 固定源码通过 `git archive` / `docker cp` 传给非 root `node` 候选，无 `.git`、发布凭据、父证书、生产数据、宿主 bind mount，保留 cap-drop ALL 和 no-new-privileges。数据库和 Redis 使用隔离夹具。
-- 候选先检查工具链、测试 Docker TLS 连接及 PostgreSQL / Redis 端口。前端冻结安装、lint、类型检查和全量 Vitest 与后端单测并行；两边均成功才执行后端 lint、集成测试、前端构建和打包。Vite 写入后端内嵌目录，不与 Go 测试并行。
-- 后端 `test-unit` 和 `test-integration` 均使用 `TEST_FLAGS='-timeout=30m'`（每个包），保留完整 `./...`、断言和用例自身超时。保留 Linux amd64 裸二进制 version/health/setup/login/UI smoke。候选结束后输出阶段结果和秒数，仅用于诊断；并行阶段耗时不能直接相加。
+- 专属构建 DIND 及其子容器共用 12 GiB 内存和 4 CPU 上限，内存加交换空间总限额为 12 GiB。引导时使用私有 cgroup 命名空间读取 cgroup v2 的 `memory.max` 和 `memory.swap.max`，未核实 12 GiB 和零交换空间即停止并清理。候选构建容器另限 10 GiB、3 CPU、零交换空间。限制不修改共享 Runner。
+- 候选先检查工具链、测试 Docker TLS 连接及 PostgreSQL / Redis 端口。前端冻结安装、lint、类型检查和全量 Vitest 通过后，依次执行后端单测、lint、集成测试、前端构建和打包。Go 使用 `GOFLAGS=-p=1`、`GOMAXPROCS=3` 和 `GOMEMLIMIT=7GiB`，Node 单进程老生代上限 6144 MiB。Vite 写入后端内嵌目录，不与 Go 测试并行。
+- 后端 `test-unit` 和 `test-integration` 均使用 `TEST_FLAGS='-timeout=30m'`（每个包），保留完整 `./...`、断言和用例自身超时。保留 Linux amd64 裸二进制 version/health/setup/login/UI smoke。候选结束后输出各阶段结果和耗时秒数，用于诊断。
 - 镜像 Dockerfile 和入口脚本取自可信控制提交；`backend/resources` 从冻结候选 Git 树读取普通文件，与程序包 `resources/` 逐文件比对路径和 SHA256。缺失、额外、重复、内容不符或链接均在 Buildx 前拒绝。
 - 对**最终 OCI 原件**转 Docker archive，导入本次非生产 TLS 引擎；以默认 ENTRYPOINT、无网络及有界资源运行 `-version`，核对版本和完整 commit。不覆盖入口、直接调用内部二进制、重建或提前推 Registry。该 smoke 不是镜像数据库/health/旧库升级的替代验收。实际 skip 须如实记录。
 - `umask 077` 保护凭据，仅镜像公开上下文保留源码 mode，入口显式 `COPY --chmod=0755`。裸二进制实测 182,673,568 字节已超过旧 180MB 限额，现限定 **小于 256,000,000 字节**；附件和单 OCI blob 仍小于 **90,000,000 字节**，没有放宽上传预算。

@@ -132,10 +132,15 @@ def bootstrap():
             volumes.append(volume)
         docker('run', '-d', '--name', name, *labels, '--network', network_id,
                '--network-alias', service, '--hostname', service, '--privileged',
+               '--memory=12g', '--memory-swap=12g', '--cpus=4', '--cgroupns=private',
                '--env', 'DOCKER_TLS_CERTDIR=/certs',
                '--mount', f'type=volume,source={volumes[0]},destination=/certs',
                '--mount', f'type=volume,source={volumes[1]},destination=/var/lib/docker',
                TEST_DOCKER_IMAGE, env=env)
+        # Check the kernel limits before allowing any nested builds on this shared host.
+        limits = docker('exec', name, 'cat', '/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.swap.max', env=env)
+        if limits.splitlines() != [str(12 * 1024**3), '0']:
+            raise RuntimeError('Run-scoped Docker memory or swap limit is not enforced')
         certs = root / 'certs'
         certs.mkdir(mode=0o700)
         for _ in range(60):

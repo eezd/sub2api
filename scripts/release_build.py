@@ -238,6 +238,7 @@ def build(output, record, run_id):
         container = prefix + '-build'
         stack.callback(cleanup, 'docker', 'rm', '-f', '-v', container)
         run('docker', 'create', '--name', container, '--network', prefix, '--cap-drop=ALL',
+            '--memory=10g', '--memory-swap=10g', '--cpus=3',
             '--security-opt=no-new-privileges', '-e', f'VERSION={version}', '-e', f'SOURCE_SHA={commit}',
             '-e', f'BUILT_AT={record["built_at"]}', '-e', 'DOCKER_HOST=tcp://docker:2376',
             '-e', 'DOCKER_TLS_VERIFY=1', '-e', 'DOCKER_CERT_PATH=/work/test-docker-certs',
