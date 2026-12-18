@@ -179,9 +179,9 @@ describe('customer navigation rendered behavior', () => {
     const personal = role === 'admin' ? !simple : !backend
     expect(visible.filter(value => value === '/keys')).toHaveLength(role === 'admin' || personal ? 1 : 0)
     expect(visible.filter(value => value === '/profile')).toHaveLength(personal ? 1 : 0)
-    for (const path of ['/chat', '/image-workbench']) {
-      expect(visible.filter(value => value === path)).toHaveLength(personal ? 1 : 0)
-    }
+    expect(visible).not.toContain('/chat')
+    expect(visible.filter(value => value === '/image-workbench')).toHaveLength(personal ? 1 : 0)
+    expect(visible.includes('/admin/images')).toBe(role === 'admin')
     const usage = role === 'observer' || (role === 'admin' ? !simple : !backend && !simple)
     expect(visible.filter(value => value === '/usage')).toHaveLength(usage ? 1 : 0)
     expect(visible.includes('/admin/accounts')).toBe(role !== 'user')
@@ -227,7 +227,7 @@ describe('customer navigation rendered behavior', () => {
     const router = await setup(true)
     await router.push('/admin/load-balancer')
     await flushPromises()
-    const entries = ['/admin/load-balancer', '/admin/media-generation', '/admin/collaboration']
+    const entries = ['/admin/load-balancer', '/admin/media-generation', '/admin/images', '/admin/collaboration']
     for (const path of entries) {
       expect(wrapper!.get(`a[href="${path}"]`).element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
     }

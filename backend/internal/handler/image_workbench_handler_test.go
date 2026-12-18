@@ -24,7 +24,8 @@ import (
 
 type workbenchHandlerRepository struct {
 	service.ImageWorkbenchRepository
-	asset service.WorkbenchAsset
+	asset  service.WorkbenchAsset
+	cursor *service.WorkbenchImageCursor
 }
 
 func (r *workbenchHandlerRepository) Interrupt(context.Context) error { return nil }
@@ -37,6 +38,16 @@ func (r *workbenchHandlerRepository) Asset(_ context.Context, uid int64, id stri
 		return service.WorkbenchAsset{}, service.ErrWorkbenchNotFound
 	}
 	return r.asset, nil
+}
+func (r *workbenchHandlerRepository) AdminImageOwner(_ context.Context, id string) (int64, error) {
+	if id != r.asset.ID {
+		return 0, service.ErrWorkbenchNotFound
+	}
+	return 1, nil
+}
+func (r *workbenchHandlerRepository) AdminImages(_ context.Context, _ int64, _ string, cursor *service.WorkbenchImageCursor) ([]service.WorkbenchAdminImage, error) {
+	r.cursor = cursor
+	return []service.WorkbenchAdminImage{{WorkbenchAsset: r.asset, UserID: 1, Reference: true}}, nil
 }
 func TestWorkbenchPrivateImages(t *testing.T) {
 	t.Setenv("CANVAS_S3_BUCKET", "")
@@ -84,6 +95,42 @@ func TestWorkbenchPrivateImages(t *testing.T) {
 			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
 			require.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
 			require.Contains(t, w.Header().Get("Content-Disposition"), "attachment;")
+		}
+	}
+	for _, tc := range []struct {
+		role, method string
+		status       int
+	}{
+		{service.RoleUser, "jwt", 403}, {service.RoleObserver, "jwt", 403}, {service.RoleAdmin, "admin_api_key", 403}, {service.RoleAdmin, "jwt", 200},
+	} {
+		r := router(2)
+		r.Use(func(c *gin.Context) {
+			c.Set(string(middleware.ContextKeyUserRole), tc.role)
+			c.Set("auth_method", tc.method)
+		})
+		r.GET("/admin/images", h.AdminImages)
+		r.GET("/admin/images/:asset", h.AdminDownload)
+		if tc.status == 200 {
+			for _, invalid := range []string{"bad", "bad," + repo.asset.ID, "2026-12-18T10:20:00Z,bad"} {
+				w = httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest("GET", "/admin/images?cursor="+invalid, nil))
+				require.Equal(t, http.StatusBadRequest, w.Code)
+			}
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", "/admin/images?cursor=2026-12-18T10:20:00.123456Z,"+repo.asset.ID, nil))
+			require.Equal(t, http.StatusOK, w.Code)
+			require.NotNil(t, repo.cursor)
+			require.Equal(t, repo.asset.ID, repo.cursor.ID)
+			require.Equal(t, 123456000, repo.cursor.CreatedAt.Nanosecond())
+		}
+		for _, path := range []string{"/admin/images", "/admin/images/" + repo.asset.ID} {
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, "private, no-store", w.Header().Get("Cache-Control"))
+			if tc.status == 200 && path != "/admin/images" {
+				require.Equal(t, imageData.Bytes(), w.Body.Bytes())
+			}
 		}
 	}
 	w = httptest.NewRecorder()

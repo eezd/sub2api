@@ -854,7 +854,6 @@ function buildSelfNavSections(withDashboard: boolean): NavSection[] {
       items: [
         ...(withDashboard ? [{ path: '/dashboard', label: t('nav.dashboard'), icon: DashboardIcon }] : []),
         { path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon },
-        { path: '/chat', label: t('nav.chat'), icon: SupportTicketIcon },
         { path: '/image-workbench', label: t('nav.imageWorkbench'), icon: BatchImageIcon },
  {path:'/my-sites',label:t('companySites.title'),icon:UsersIcon,hideInSimpleMode:true,featureFlag:()=>appStore.cachedPublicSettings?.subsites_enabled===true&&!appStore.cachedPublicSettings?.subsite_id},
  {path:'/teams',label:t('teams.title'),icon:UsersIcon,hideInSimpleMode:true,featureFlag:()=>appStore.cachedPublicSettings?.teams_enabled===true},
@@ -970,6 +969,7 @@ const adminNavItems = computed((): NavItem[] => {
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
     { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: CreditCardIcon, hideInSimpleMode: true, featureFlag: flagSubscription },
     { path: '/admin/accounts', label: t('nav.accounts'), icon: GlobeIcon },
+    { path: '/admin/images', label: t('imageWorkbench.adminTitle'), icon: BatchImageIcon, noticeId: NEW_FEATURE_NOTICES.imageManagement, featureFlag: () => authStore.isAdmin },
     { path: '/admin/media-generation', label: t('mediaGeneration.title'), icon: BatchImageIcon, noticeId: NEW_FEATURE_NOTICES.mediaGeneration },
     { path: '/admin/smart-ops', label: t('accountOps.smartTitle'), icon: SmartOpsIcon, expandOnly: true, children: [
       { path: '/admin/lottery', label: t('lottery.adminTitle'), icon: GiftIcon, hideInSimpleMode: true },

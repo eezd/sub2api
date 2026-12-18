@@ -601,6 +601,12 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/images',
+    name: 'AdminImages',
+    component: () => import('@/views/admin/ImageManagementView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: true, titleKey: 'imageWorkbench.adminTitle' }
+  },
+  {
     path: '/admin/media-generation',
     name: 'AdminMediaGeneration',
     component: () => import('@/views/admin/MediaGenerationView.vue'),

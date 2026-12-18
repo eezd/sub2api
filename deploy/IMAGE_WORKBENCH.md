@@ -1,6 +1,16 @@
 # 生图工作台与 Chat 私有媒体：运行与升级
 
-`/image-workbench` 保留独立 Vue 生图工作台，`/chat` 保留聊天。无限画布、React 子项目、项目导入及管理员画布配额入口已移除。使用 pnpm 9 执行 `pnpm --dir frontend install --frozen-lockfile` 和 `pnpm --dir frontend run build`，不再需要独立画布构建。
+`/image-workbench` 提供独立 Vue 生图工具台。侧栏已移除「Chat 对话」，原 `/chat` 路由、接口、会话与附件继续保留。无限画布、React 子项目、项目导入及管理员画布配额入口已移除。使用 pnpm 9 执行 `pnpm --dir frontend install --frozen-lockfile` 和 `pnpm --dir frontend run build`，不再需要独立画布构建。
+
+## 创作与浏览
+
+- 文生图提交空的 `reference_ids`。图生图需要 1 至 5 张本人可用的参考图，可从本地上传或在已生成图片上点「作为参考图」。Images 分别走 `/v1/images/generations` 和 `/v1/images/edits`，原生 Gemini 通过 `inlineData` 带图。切回文生图会保留本页的选择，提交时排除所有参考图。
+- Images 支持 `auto`、`low`、`medium`、`high`、`xhigh`、`max`。分辨率和宽高比按 [无限画布固定版本](https://github.com/basketikun/infinite-canvas/blob/ccb4d385f7fede517db5f16394c53aeb507ee3bb/packages/workbench/src/lib/media-size.ts) 换算为 `size`。单选分辨率时默认方图，单选比例时默认 1K，选择自动会重置像素尺寸。自定义宽高各 1 至 4096 像素，默认向上对齐到 16 的倍数，可关闭。原生 Gemini 独立传递 `aspectRatio` 和 `imageSize`，不发送 Images 专用字段。模型和渠道可能拒绝某档质量或尺寸，工作台不会降档重发。
+- Images 的画布预设名称与计费档位可能不同。页面按对齐后的请求尺寸预估，最长边不超过 1024 像素为 1K，不超过 2048 为 2K，更大为 4K。例如 1K、16:9 对应 1536 × 864，预计按 2K 档计费。实际结算遵循分组计费规则，按尺寸计费时优先使用模型输出尺寸。
+- 密钥、空间信息、上传列表和生成结果分别加载，失败可单独重试。缺少密钥或配额时不能生成。提交响应不确定时按原 `request_id` 核对，确认已有任务后只重读该任务详情，读取失败不会重新提交生成。
+- 生成结果直接显示在表单下方。`GET /api/v1/image-workbench/tasks?page=1` 每页返回 30 个任务及其结果，按需加载原图，读图失败可单独重试。复用会回填参数和原参考图，不自动生成。
+- `DELETE /api/v1/image-workbench/tasks/:id/images/:asset` 只删除本人已结束任务中的指定生成图。其他任务仍引用时返回 `retained=true` 并保留文件及配额。独占图片清理成功后释放图片和素材元数据空间。清理未完成时，列表和详情中的素材返回 `deleting=true`，页面保留「重试删除」，暂停预览、下载和引用。任务参数及其参考图保留，可在「清理任务和参考图」中删除任务及独占素材。
+- 管理员在 `/admin/images` 只读查看所有用户的生成图和参考图，包括未使用的上传图片。`GET /api/v1/admin/images` 支持 `user_id`、`kind=generated|reference` 筛选，兼具两种用途的图片只列一次。每次最多返回 30 张，按创建时间、ID 降序排列。首次查询省略 `cursor`，继续浏览时用上一批最后一张的 `created_at` 原始字符串和 `id` 以英文逗号连接，作为 `cursor` 参数传递，保留时间精度。更换筛选条件时清空游标。`GET /api/v1/admin/images/:asset` 从资产记录核实用户并代理读取。两项读取均要求登录管理员 JWT 并登记敏感读取审计，普通用户、观察员和管理 API Key 不能使用。此功能无需新增数据库迁移。
 
 ## 私有 S3 配置
 
@@ -13,4 +23,4 @@
 
 历史迁移 `003`、`004` 保持原样。新增 `backend/migrations/custom_eezd_20261217_005_remove_canvas_chat_s3.sql` 仅删除画布文档表，并给 Chat 附件增加存储类型和对象键；不删素材、任务、Chat 会话/消息/附件记录，不调用对象删除。启动会应用迁移，因此上线前需单独授权、备份和评估；不要对生产手工重跑 SQL。旧二进制依赖已删除的画布表且不识别 Chat S3 附件，不能仅回退程序。
 
-生图与 Chat 保持各自空间配额。生图按任务输入、素材元数据和去重文件计量，保留既有用户配额及审计记录，但不再提供画布配额管理 UI。上传在用户行锁内检查登记，生成保留 request_id 幂等、每张预留 20 MiB + 4096 字节及完成按实结算；失败不重发模型请求。既有 S3 素材和本地文件不因移除画布而删除，仍可通过原鉴权资源地址读取；用户今后明确删除任务、草稿或 Chat 会话/附件时才按现有引用保护与授权回收。
+生图与 Chat 保持各自空间配额。生图按任务输入、素材元数据和去重文件计量，保留既有用户配额及审计记录，但不再提供画布配额管理 UI。上传在用户行锁内检查登记，生成保留 request_id 幂等、每张预留 20 MiB + 4096 字节及完成按实结算；失败不重发模型请求。既有 S3 素材和本地文件不因移除画布而删除，仍可通过原鉴权资源地址读取；用户明确删除单张结果、任务、草稿或 Chat 会话及附件时按引用关系和授权回收。

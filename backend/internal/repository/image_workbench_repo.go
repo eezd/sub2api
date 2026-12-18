@@ -60,15 +60,26 @@ func (r *imageWorkbenchRepository) Usage(ctx context.Context, uid int64) (servic
 }
 
 func (r *imageWorkbenchRepository) List(ctx context.Context, uid int64, page int) ([]service.WorkbenchJob, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+workbenchJobColumns+` FROM image_workbench_jobs WHERE user_id=$1 ORDER BY created_at DESC,id LIMIT 30 OFFSET $2`, uid, (page-1)*30)
+	// 一页只读一次快照，返回结果及其公开元数据。复用参数时再取参考图详情。
+	rows, err := r.db.QueryContext(ctx, `SELECT `+workbenchJobColumns+`,
+		COALESCE((SELECT json_agg(i ORDER BY position) FROM image_workbench_items i WHERE i.job_id=j.id),'[]'),
+		COALESCE((SELECT json_agg(json_build_object('id',a.id,'filename',a.filename,'mime_type',a.mime_type,
+			'size',a.size,'width',a.width,'height',a.height,'draft',a.draft,'deleting',a.deleting))
+			FROM image_workbench_items i JOIN image_workbench_assets a ON a.id=i.asset_id
+			WHERE i.job_id=j.id AND a.user_id=j.user_id),'[]')
+		FROM image_workbench_jobs j WHERE user_id=$1 ORDER BY created_at DESC,id LIMIT 30 OFFSET $2`, uid, (page-1)*30)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	jobs := []service.WorkbenchJob{}
 	for rows.Next() {
-		j, err := scanWorkbenchJob(rows)
-		if err != nil {
+		var j service.WorkbenchJob
+		var input, items, assets []byte
+		if err := rows.Scan(&j.ID, &j.APIKeyID, &input, &j.Status, &j.Deleting, &j.CreatedAt, &j.UpdatedAt, &items, &assets); err != nil {
+			return nil, err
+		}
+		if err := errors.Join(json.Unmarshal(input, &j.Input), json.Unmarshal(items, &j.Items), json.Unmarshal(assets, &j.Assets)); err != nil {
 			return nil, err
 		}
 		jobs = append(jobs, j)

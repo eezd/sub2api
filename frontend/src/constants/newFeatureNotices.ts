@@ -20,6 +20,7 @@ export const NEW_FEATURE_NOTICES = {
   poolErrorGuard: 'account-pool-error-rate-threshold-20261210',
   balanceMergeSettlement: 'balance-merge-settlement-v1',
   upstreamBalanceRecovery: 'upstream-balance-recovery-20261210',
+  imageManagement: 'image-workbench-management-20261218',
   mediaGeneration: 'media-generation-workspace-20261208',
   grokSkipServerErrorPause: 'grok-skip-server-error-pause-20261208',
   ollamaCloudPlatform: "ollama-cloud-platform-20261207",

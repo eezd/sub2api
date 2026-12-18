@@ -155,6 +155,7 @@ func RegisterUserRoutes(
 			studio.GET("/tasks/:id", h.ImageWorkbench.Get)
 			studio.POST("/tasks/:id/cancel", h.ImageWorkbench.Cancel)
 			studio.DELETE("/tasks/:id", h.ImageWorkbench.Delete)
+			studio.DELETE("/tasks/:id/images/:asset", h.ImageWorkbench.DeleteResult)
 			studio.GET("/assets", h.ImageWorkbench.Drafts)
 			studio.POST("/assets", h.ImageWorkbench.Upload)
 			studio.GET("/assets/:asset", h.ImageWorkbench.Download)

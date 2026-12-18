@@ -87,6 +87,17 @@ func TestWorkbenchGatewayRequestContract(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &body))
 	require.JSONEq(t, `1`, string(body["n"]))
 	require.NotContains(t, body, "size")
+	for _, size := range []string{"0x123", "-2x3", "4097x1", "12x12x12", "1.1x5", "12x+3"} {
+		in.Size = size
+		require.Error(t, validateWorkbenchInput(&in))
+	}
+	in.Size, in.Quality = "1025x769", "max"
+	require.NoError(t, validateWorkbenchInput(&in))
+	r, err = s.generationRequest(context.Background(), 1, in, &APIKey{Key: "test-key"}, original)
+	require.NoError(t, err)
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+	require.JSONEq(t, `"1025x769"`, string(body["size"]))
+	require.JSONEq(t, `"max"`, string(body["quality"]))
 	in.Protocol = "gemini"
 	in.Size = ""
 	in.Quality = ""
@@ -311,6 +322,8 @@ func TestWorkbenchReferenceProtocols(t *testing.T) {
 	require.NoError(t, os.WriteFile(s.assetPath(1, a.ID), data, 0600))
 	in := workbenchTestInput()
 	in.ReferenceIDs = []string{a.ID}
+	in.Size, in.Quality = "3840x2160", "xhigh"
+	require.NoError(t, validateWorkbenchInput(&in))
 	request, err := s.generationRequest(context.Background(), 1, in, &APIKey{Key: "test"}, httptest.NewRequest("POST", "/", nil))
 	require.NoError(t, err)
 	require.Equal(t, "/v1/images/edits", request.URL.Path)
@@ -318,6 +331,8 @@ func TestWorkbenchReferenceProtocols(t *testing.T) {
 	form := request.MultipartForm
 	defer func() { require.NoError(t, form.RemoveAll()) }()
 	require.Equal(t, "1", request.FormValue("n"))
+	require.Equal(t, "xhigh", request.FormValue("quality"))
+	require.Equal(t, "3840x2160", request.FormValue("size"))
 	require.Len(t, request.MultipartForm.File["image[]"], 1)
 	f, err := request.MultipartForm.File["image[]"][0].Open()
 	require.NoError(t, err)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -59,7 +60,7 @@ type WorkbenchAsset struct {
 	Size           int64  `json:"size"`
 	Width          int    `json:"width"`
 	Height         int    `json:"height"`
-	Deleting       bool   `json:"-"`
+	Deleting       bool   `json:"deleting,omitempty"`
 	Draft          bool   `json:"draft"`
 	StorageBackend string `json:"-"`
 	ObjectKey      string `json:"-"`
@@ -93,6 +94,9 @@ type WorkbenchUsage struct {
 
 // 所有读写均按用户隔离，文件回调在配额事务内执行。
 type ImageWorkbenchRepository interface {
+	AdminImageOwner(context.Context, string) (int64, error)
+	AdminImages(context.Context, int64, string, *WorkbenchImageCursor) ([]WorkbenchAdminImage, error)
+	DeleteResult(context.Context, int64, string, string, func(WorkbenchAsset) error) (bool, error)
 	WorkbenchKeys(context.Context, int64) ([]WorkbenchKey, error)
 	Usage(context.Context, int64) (WorkbenchUsage, error)
 	List(context.Context, int64, int) ([]WorkbenchJob, error)
@@ -258,6 +262,49 @@ func (s *ImageWorkbenchService) Delete(ctx context.Context, uid int64, id string
 	return s.repo.Delete(ctx, uid, id, func(a WorkbenchAsset) error { return s.removeAsset(uid, a) })
 }
 
+type WorkbenchImageCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
+
+type WorkbenchAdminImage struct {
+	WorkbenchAsset
+	UserID    int64     `json:"user_id"`
+	Email     string    `json:"email"`
+	CreatedAt time.Time `json:"created_at"`
+	Generated bool      `json:"generated"`
+	Reference bool      `json:"reference"`
+}
+
+func (s *ImageWorkbenchService) AdminImageOwner(ctx context.Context, id string) (int64, error) {
+	return s.repo.AdminImageOwner(ctx, id)
+}
+
+func (s *ImageWorkbenchService) AdminImages(ctx context.Context, uid int64, kind string, cursor *WorkbenchImageCursor) ([]WorkbenchAdminImage, error) {
+	return s.repo.AdminImages(ctx, uid, kind, cursor)
+}
+
+func (s *ImageWorkbenchService) DeleteResult(ctx context.Context, uid int64, jobID, assetID string) (bool, error) {
+	return s.repo.DeleteResult(ctx, uid, jobID, assetID, func(a WorkbenchAsset) error { return s.removeAsset(uid, a) })
+}
+
+func validWorkbenchSize(size string) bool {
+	if size == "auto" {
+		return true
+	}
+	w, h, ok := strings.Cut(size, "x")
+	if !ok {
+		return false
+	}
+	for _, dimension := range []string{w, h} {
+		n, err := strconv.Atoi(dimension)
+		if err != nil || n < 1 || n > 4096 || strconv.Itoa(n) != dimension {
+			return false
+		}
+	}
+	return true
+}
+
 func validateWorkbenchInput(in *WorkbenchInput) error {
 	id, err := uuid.Parse(in.RequestID)
 	if err != nil {
@@ -271,13 +318,11 @@ func validateWorkbenchInput(in *WorkbenchInput) error {
 	}
 	switch in.Protocol {
 	case "images":
-		switch in.Size {
-		case "auto", "1024x1024", "1536x1024", "1024x1536":
-		default:
-			return infraerrors.BadRequest("IMAGE_WORKBENCH_INPUT", "图片尺寸无效")
+		if !validWorkbenchSize(in.Size) {
+			return infraerrors.BadRequest("IMAGE_WORKBENCH_INPUT", "图片宽高必须为 1 到 4096 的整数")
 		}
 		switch in.Quality {
-		case "auto", "low", "medium", "high":
+		case "auto", "low", "medium", "high", "xhigh", "max":
 		default:
 			return infraerrors.BadRequest("IMAGE_WORKBENCH_INPUT", "图片质量无效")
 		}
@@ -289,7 +334,7 @@ func validateWorkbenchInput(in *WorkbenchInput) error {
 			return infraerrors.BadRequest("IMAGE_WORKBENCH_INPUT", "Gemini 模型名称无效")
 		}
 		switch in.AspectRatio {
-		case "auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9":
+		case "auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "9:21":
 		default:
 			return infraerrors.BadRequest("IMAGE_WORKBENCH_INPUT", "图片比例无效")
 		}

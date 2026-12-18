@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
@@ -192,6 +193,10 @@ func (h *ImageWorkbenchHandler) Download(c *gin.Context) {
 	if !ok {
 		return
 	}
+	h.serveAsset(c, uid, id)
+}
+
+func (h *ImageWorkbenchHandler) serveAsset(c *gin.Context, uid int64, id string) {
 	a, f, err := h.service.Open(c.Request.Context(), uid, id)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -207,6 +212,76 @@ func (h *ImageWorkbenchHandler) Download(c *gin.Context) {
 	c.Header("Content-Type", a.MimeType)
 	http.ServeContent(c.Writer, c.Request, a.Filename, time.Time{}, f)
 }
+func (h *ImageWorkbenchHandler) DeleteResult(c *gin.Context) {
+	uid, ok := workbenchCaller(c)
+	if !ok {
+		return
+	}
+	jobID, ok := workbenchID(c, "id")
+	if !ok {
+		return
+	}
+	id, ok := workbenchID(c, "asset")
+	if !ok {
+		return
+	}
+	retained, err := h.service.DeleteResult(c.Request.Context(), uid, jobID, id)
+	workbenchRespond(c, gin.H{"retained": retained}, err)
+}
+
+func workbenchAdmin(c *gin.Context) bool {
+	if _, ok := workbenchCaller(c); !ok {
+		return false
+	}
+	role, _ := middleware.GetUserRoleFromContext(c)
+	if role != service.RoleAdmin || c.GetString("auth_method") != "jwt" {
+		response.Forbidden(c, "仅限登录管理员查看图片")
+		return false
+	}
+	return true
+}
+
+func (h *ImageWorkbenchHandler) AdminImages(c *gin.Context) {
+	if !workbenchAdmin(c) {
+		return
+	}
+	var cursor *service.WorkbenchImageCursor
+	if raw := c.Query("cursor"); raw != "" {
+		stamp, id, ok := strings.Cut(raw, ",")
+		created, timeErr := time.Parse(time.RFC3339Nano, stamp)
+		asset, idErr := uuid.Parse(id)
+		if !ok || timeErr != nil || idErr != nil {
+			response.BadRequest(c, "图片分页游标无效")
+			return
+		}
+		cursor = &service.WorkbenchImageCursor{CreatedAt: created, ID: asset.String()}
+	}
+	uid, err := strconv.ParseInt(c.DefaultQuery("user_id", "0"), 10, 64)
+	kind := c.Query("kind")
+	if err != nil || uid < 0 || (kind != "" && kind != "generated" && kind != "reference") {
+		response.BadRequest(c, "图片筛选条件无效")
+		return
+	}
+	images, err := h.service.AdminImages(c.Request.Context(), uid, kind, cursor)
+	workbenchRespond(c, images, err)
+}
+
+func (h *ImageWorkbenchHandler) AdminDownload(c *gin.Context) {
+	if !workbenchAdmin(c) {
+		return
+	}
+	id, ok := workbenchID(c, "asset")
+	if !ok {
+		return
+	}
+	uid, err := h.service.AdminImageOwner(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	h.serveAsset(c, uid, id)
+}
+
 func (h *ImageWorkbenchHandler) DeleteAsset(c *gin.Context) {
 	uid, ok := workbenchCaller(c)
 	if !ok {
