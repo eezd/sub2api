@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"net/http"
 	"os"
@@ -20,6 +21,7 @@ import (
 var ErrWorkbenchStorage = infraerrors.ServiceUnavailable("IMAGE_WORKBENCH_STORAGE", "私有媒体存储配置不完整或暂时不可用")
 
 const workbenchStorageTimeout = 60 * time.Second
+const workbenchStreamTimeout = 2 * time.Minute
 const workbenchS3Endpoint = "https://s3.134333.xyz"
 
 // 生图和 Chat 共用私有媒体配置；仅整组新配置未设置时兼容旧配置。
@@ -91,16 +93,80 @@ func (s *workbenchObjectStorage) removeObject(key string) error {
 	}
 	return nil
 }
-func (s *workbenchObjectStorage) open(a WorkbenchAsset) (WorkbenchReadSeekCloser, error) {
-	data, err := s.readObject(a.ObjectKey, a.Size, WorkbenchFileLimit)
-	if err != nil {
-		return nil, err
+
+// 只在等待 S3 时计时。向慢速浏览器写入期间不计入下一次读取的等待时间。
+type workbenchStreamBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	timer  *time.Timer
+}
+
+func (b *workbenchStreamBody) Read(p []byte) (int, error) {
+	b.timer.Reset(workbenchStorageTimeout)
+	n, err := b.ReadCloser.Read(p)
+	if !b.timer.Stop() {
+		return n, ErrWorkbenchStorage
 	}
-	mime, w, h, err := workbenchImageInfo(data)
-	if err != nil || mime != a.MimeType || w != a.Width || h != a.Height {
+	return n, err
+}
+
+func (b *workbenchStreamBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+// 沿用原有连接池和重定向限制，仅调整本次图片 GET 的整次请求上限。
+func workbenchStreamOptions(options *s3.Options) {
+	if client, ok := options.HTTPClient.(*http.Client); ok {
+		options.HTTPClient = &http.Client{
+			Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: workbenchStreamTimeout,
+		}
+	}
+}
+
+type workbenchImageStream struct {
+	reader io.Reader
+	io.Closer
+}
+
+func (s *workbenchImageStream) Read(p []byte) (int, error) {
+	n, err := s.reader.Read(p)
+	// 图生图会记录参考图读取错误，避免将对象存储内部信息写入用户可见的任务详情。
+	if err != nil && err != io.EOF {
+		return n, ErrWorkbenchStorage
+	}
+	return n, err
+}
+
+func (s *workbenchObjectStorage) open(ctx context.Context, a WorkbenchAsset) (io.ReadCloser, error) {
+	if s == nil || a.Size <= 0 || a.Size > WorkbenchFileLimit {
+		return nil, ErrWorkbenchStorage
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(workbenchStorageTimeout, cancel)
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: &a.ObjectKey}, workbenchStreamOptions)
+	if !timer.Stop() || err != nil {
+		cancel()
+		if out != nil && out.Body != nil {
+			_ = out.Body.Close()
+		}
+		return nil, ErrWorkbenchStorage
+	}
+	stream := &workbenchStreamBody{ReadCloser: out.Body, timer: timer, cancel: cancel}
+	if out.ContentLength != nil && *out.ContentLength != a.Size {
+		_ = stream.Close()
+		return nil, ErrWorkbenchStorage
+	}
+	// 只暂存解析图片头所需的字节（含解码器预读），随后按原顺序交给调用方。
+	body := io.LimitReader(stream, a.Size+1)
+	var prefix bytes.Buffer
+	cfg, format, err := image.DecodeConfig(io.TeeReader(body, &prefix))
+	if err != nil || int64(prefix.Len()) > a.Size || (format != "png" && format != "jpeg" && format != "webp") ||
+		http.DetectContentType(prefix.Bytes()) != a.MimeType || cfg.Width != a.Width || cfg.Height != a.Height {
+		_ = stream.Close()
 		return nil, errors.New("工作区媒体内容无效")
 	}
-	return workbenchMemoryFile{bytes.NewReader(data)}, nil
+	return &workbenchImageStream{reader: io.MultiReader(&prefix, body), Closer: stream}, nil
 }
 
 func (s *workbenchObjectStorage) readObject(key string, size, limit int64) ([]byte, error) {

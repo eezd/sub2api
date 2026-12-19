@@ -32,7 +32,10 @@ export const imageWorkbenchAPI = {
   async get(id: string) { return (await apiClient.get<WorkbenchJob>(`${root}/tasks/${id}`)).data },
   async submit(input: WorkbenchInput) { return (await apiClient.post<{ job: WorkbenchJob; existing: boolean }>(`${root}/tasks`, input)).data },
   async cancel(id: string) { await apiClient.post(`${root}/tasks/${id}/cancel`) },
-  async remove(id: string) { await apiClient.delete(`${root}/tasks/${id}`) },
+  async remove(id: string) {
+    const { data } = await apiClient.delete<{ removed_asset_ids: string[] } | null>(`${root}/tasks/${id}`)
+    return data?.removed_asset_ids
+  },
   async drafts() { return (await apiClient.get<WorkbenchAsset[]>(`${root}/assets`)).data },
   async upload(file: File) {
     const data = new FormData(); data.append('file', file)

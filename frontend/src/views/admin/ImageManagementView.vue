@@ -20,7 +20,7 @@
       <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-300">{{ error }}</p>
       <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         <article v-for="image in images" :key="image.id" class="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white dark:border-dark-700 dark:bg-dark-900">
-          <WorkbenchImage :id="image.id" :alt="image.filename" admin class="aspect-[4/3]" />
+          <WorkbenchImage :id="image.id" :alt="image.filename" class="aspect-[4/3]" />
           <div class="space-y-2 p-3 text-xs text-gray-500">
             <p class="truncate text-sm font-medium text-gray-900 dark:text-gray-100" :title="image.email">#{{ image.user_id }} · {{ image.email }}</p>
             <div class="flex flex-wrap items-center gap-2">
@@ -47,11 +47,13 @@ import { imageWorkbenchAPI as api, type AdminImage } from '@/api/imageWorkbench'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import WorkbenchImage from '@/components/image-workbench/WorkbenchImage.vue'
+import { provideImageCache } from '@/components/image-workbench/imageCache'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n()
 const auth = useAuthStore()
+provideImageCache(api.adminDownload)
 const images = ref<AdminImage[]>([]), kind = ref(''), userID = ref<number | ''>('')
 const loading = ref(false), cursor = ref<string>(), error = ref('')
 let owner: number | undefined

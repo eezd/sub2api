@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"image"
 	"image/png"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,107 @@ func (r *workbenchHandlerRepository) AdminImages(_ context.Context, _ int64, _ s
 	r.cursor = cursor
 	return []service.WorkbenchAdminImage{{WorkbenchAsset: r.asset, UserID: 1, Reference: true}}, nil
 }
+
+type workbenchCleanupRepo struct {
+	workbenchHandlerRepository
+	exclusive []service.WorkbenchAsset
+	commitErr error
+}
+
+func (r *workbenchCleanupRepo) Delete(_ context.Context, _ int64, _ string, remove func(service.WorkbenchAsset) error) error {
+	for _, a := range r.exclusive {
+		if err := remove(a); err != nil {
+			return err
+		}
+	}
+	return r.commitErr
+}
+
+func TestWorkbenchDeleteReportsCommittedAssetsOnly(t *testing.T) {
+	t.Setenv("DATA_DIR", t.TempDir())
+	repo := &workbenchCleanupRepo{}
+	svc, err := service.NewImageWorkbenchService(repo, nil, nil, &config.Config{})
+	require.NoError(t, err)
+	h := NewImageWorkbenchHandler(svc)
+	r := gin.New()
+	r.DELETE("/tasks/:id", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		h.Delete(c)
+	})
+	remove := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/tasks/"+uuid.NewString(), nil))
+		return w
+	}
+	w := remove()
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"removed_asset_ids":[]`)
+	id := uuid.NewString()
+	repo.exclusive = []service.WorkbenchAsset{{ID: id}}
+	w = remove()
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"removed_asset_ids":["`+id+`"]`)
+	repo.commitErr = service.ErrWorkbenchBusy
+	w = remove()
+	require.Equal(t, http.StatusConflict, w.Code)
+	require.NotContains(t, w.Body.String(), "removed_asset_ids")
+}
+
+type workbenchReadFunc func([]byte) (int, error)
+
+func (fn workbenchReadFunc) Read(p []byte) (int, error) { return fn(p) }
+
+func TestWorkbenchForwardsBytesBeforeNextRead(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/image", nil)
+	a := service.WorkbenchAsset{Filename: "result.png", MimeType: "image/png", Size: 6}
+	first := true
+	remaining := bytes.NewBufferString("def")
+	reader := workbenchReadFunc(func(p []byte) (int, error) {
+		if first {
+			first = false
+			return copy(p, "abc"), nil
+		}
+		require.True(t, w.Flushed)
+		require.True(t, bytes.HasPrefix(w.Body.Bytes(), []byte("abc")))
+		return remaining.Read(p)
+	})
+	serveWorkbenchImage(c, a, reader)
+	require.Equal(t, "abcdef", w.Body.String())
+}
+
+func TestWorkbenchStreamDownload(t *testing.T) {
+	a := service.WorkbenchAsset{Filename: "result.png", MimeType: "image/png", Size: 6}
+	for _, tc := range []struct {
+		name, input, byteRange, expected string
+		status                           int
+	}{
+		{"complete", "abcdef", "", "abcdef", 200},
+		{"short", "abcd", "", "abcd", 200},
+		{"long", "abcdefg", "", "abcde", 200},
+		{"range", "abcdef", "bytes=1-3", "bcd", 206},
+		{"bad range", "abcdef", "bytes=8-9", "", 416},
+		{"truncated range", "abc", "bytes=1-2", "", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/image", nil)
+			c.Request.Header.Set("Range", tc.byteRange)
+			serveWorkbenchImage(c, a, io.NopCloser(bytes.NewBufferString(tc.input)))
+			require.Equal(t, tc.status, w.Code)
+			if tc.status < 400 {
+				require.Equal(t, tc.expected, w.Body.String())
+			}
+			if tc.byteRange == "" {
+				require.Equal(t, "6", w.Header().Get("Content-Length"))
+				require.True(t, w.Flushed)
+			}
+		})
+	}
+}
+
 func TestWorkbenchPrivateImages(t *testing.T) {
 	t.Setenv("CANVAS_S3_BUCKET", "")
 	t.Setenv("DATA_DIR", t.TempDir())

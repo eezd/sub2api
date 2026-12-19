@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -137,7 +139,8 @@ func (h *ImageWorkbenchHandler) Delete(c *gin.Context) {
 	if !ok {
 		return
 	}
-	workbenchRespond(c, nil, h.service.Delete(c.Request.Context(), uid, id))
+	removed, err := h.service.Delete(c.Request.Context(), uid, id)
+	workbenchRespond(c, gin.H{"removed_asset_ids": removed}, err)
 }
 func (h *ImageWorkbenchHandler) Drafts(c *gin.Context) {
 	uid, ok := workbenchCaller(c)
@@ -207,10 +210,44 @@ func (h *ImageWorkbenchHandler) serveAsset(c *gin.Context, uid int64, id string)
 			log.Printf("关闭生图图片失败: %v", err)
 		}
 	}()
+	serveWorkbenchImage(c, a, f)
+}
+
+func serveWorkbenchImage(c *gin.Context, a service.WorkbenchAsset, f io.Reader) {
+	// 旧本地文件可直接 Seek。仅 S3 范围请求需要缓冲后交由标准库处理。
+	seekable, ok := f.(io.ReadSeeker)
+	if !ok && c.GetHeader("Range") != "" {
+		data, err := io.ReadAll(io.LimitReader(f, a.Size+1))
+		if err != nil || int64(len(data)) != a.Size {
+			response.ErrorFrom(c, service.ErrWorkbenchStorage)
+			return
+		}
+		seekable = bytes.NewReader(data)
+	}
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": a.Filename}))
 	c.Header("Content-Type", a.MimeType)
-	http.ServeContent(c.Writer, c.Request, a.Filename, time.Time{}, f)
+	if seekable != nil {
+		http.ServeContent(c.Writer, c.Request, a.Filename, time.Time{}, seekable)
+		return
+	}
+	c.Header("Accept-Ranges", "bytes")
+	c.Header("Content-Length", strconv.FormatInt(a.Size, 10))
+	c.Writer.Flush()
+	// 确认对象恰好结束后再写最后一字节。中途出错时保持响应短于 Content-Length，
+	// 让浏览器拒绝不完整的图片，避免把错误 JSON 拼入已经开始的响应。
+	_, err := io.CopyN(c.Writer, f, a.Size-1)
+	if err == nil {
+		tail, readErr := io.ReadAll(io.LimitReader(f, 2))
+		if len(tail) == 1 && readErr == nil {
+			_, err = c.Writer.Write(tail)
+		} else {
+			err = service.ErrWorkbenchStorage
+		}
+	}
+	if err != nil && c.Request.Context().Err() == nil {
+		log.Print("生图图片传输未完成")
+	}
 }
 func (h *ImageWorkbenchHandler) DeleteResult(c *gin.Context) {
 	uid, ok := workbenchCaller(c)

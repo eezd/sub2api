@@ -1,11 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import View from '../ImageWorkbenchView.vue'
 import type { WorkbenchInput, WorkbenchJob } from '@/api/imageWorkbench'
 
 const mocks = vi.hoisted(() => ({
   keys: vi.fn(), limits: vi.fn(), models: vi.fn(), list: vi.fn(), get: vi.fn(), submit: vi.fn(),
-  cancel: vi.fn(), remove: vi.fn(), removeResult: vi.fn(), drafts: vi.fn(), upload: vi.fn(), download: vi.fn(), removeAsset: vi.fn(), assetInfo: vi.fn(), auth: { user: { id: 1 } }
+  cancel: vi.fn(), remove: vi.fn(), removeResult: vi.fn(), drafts: vi.fn(), upload: vi.fn(), download: vi.fn(), removeAsset: vi.fn(), assetInfo: vi.fn(), auth: { user: { id: 1, role: 'user' } }
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => mocks.auth }))
 vi.mock('@/api/imageWorkbench', () => ({ imageWorkbenchAPI: mocks }))
@@ -15,7 +16,7 @@ const wrappers: ReturnType<typeof mount>[] = []
 const job = (input: WorkbenchInput): WorkbenchJob => ({ id: 'job-1', api_key_id: input.api_key_id, input, status: 'running', deleting: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [{ position: 0, status: 'pending', asset_id: null, error: '', duration_ms: 0 }], assets: [] })
 beforeEach(() => {
   vi.resetAllMocks()
-  localStorage.clear(); mocks.auth.user.id = 1
+  localStorage.clear(); mocks.auth.user = reactive({ id: 1, role: 'user' })
   mocks.keys.mockResolvedValue([{ id: 1, name: 'own key' }])
   mocks.limits.mockResolvedValue({ used_bytes: 0, reserved_bytes: 0, storage_bytes: 100000000, file_bytes: 20971520, request_bytes: 100000000, item_reservation_bytes: 20975616 })
   mocks.models.mockResolvedValue({ ids: ['test-image'], protocol: 'images', native_gemini_available: true })
@@ -36,6 +37,147 @@ describe('Image workbench', () => {
   const previous: WorkbenchInput = { request_id: 'previous', api_key_id: 1, protocol: 'images', model: 'test-image', prompt: 'previous image', count: 1, size: 'auto', quality: 'auto', aspect_ratio: '', image_size: '', reference_ids: [] }
   const asset = { id: 'file', filename: 'a.png', mime_type: 'image/png', width: 10, height: 10, size: 100, draft: false }
   const complete: WorkbenchJob = { ...job(previous), status: 'complete', assets: [asset], items: [{ position: 0, status: 'complete', asset_id: asset.id, duration_ms: 100, error: '' }] }
+
+  it('reuses the same file after scrolling, adding a reference and downloading, then clears on sign-out', async () => {
+    const observers: ((entries: { isIntersecting: boolean }[]) => void)[] = []
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: typeof observers[number]) { observers.push(callback) }
+      observe() {}
+      disconnect() {}
+    })
+    mocks.list.mockResolvedValue([complete])
+    const wrapper = await ready()
+    const show = async (index: number, visible: boolean) => {
+      observers[index]([{ isIntersecting: visible }]); await flushPromises()
+    }
+    await show(0, true)
+    expect(wrapper.findAll('img')).toHaveLength(1)
+    for (let i = 0; i < 5; i++) {
+      await show(0, false)
+      expect(wrapper.findAll('img')).toHaveLength(0)
+      await show(0, true)
+    }
+    const action = (key: string) => wrapper.findAll('button').find(b => b.text() === `imageWorkbench.${key}`)!
+    await action('useReference').trigger('click'); await flushPromises()
+    await show(1, true)
+    expect(wrapper.findAll('img')).toHaveLength(2)
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      await action('download').trigger('click'); await flushPromises()
+      expect(click).toHaveBeenCalledOnce()
+    } finally { click.mockRestore() }
+    expect(mocks.download).toHaveBeenCalledTimes(1)
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_user', newValue: JSON.stringify({ id: 1, role: 'user' }) }))
+    expect(reload).not.toHaveBeenCalled()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_user', newValue: null }))
+    expect(reload).toHaveBeenCalledOnce()
+    await flushPromises()
+    expect(wrapper.findAll('img')).toHaveLength(0)
+    await show(0, true)
+    expect(mocks.download).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears previews and rechecks access on a role change even when the account stays the same', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    mocks.list.mockResolvedValue([complete])
+    const wrapper = await ready()
+    expect(wrapper.find('img').exists()).toBe(true)
+    mocks.auth.user.role = 'admin'
+    await flushPromises()
+    expect(reload).toHaveBeenCalledOnce()
+    expect(wrapper.find('img').exists()).toBe(false)
+  })
+
+  it('reinitializes tasks, credentials and image reads when a different session takes over', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    mocks.list.mockResolvedValueOnce([complete]).mockResolvedValueOnce([{ ...complete, input: { ...previous, prompt: 'new account' } }])
+    let finishOld!: (file: Blob) => void
+    mocks.download.mockReturnValueOnce(new Promise<Blob>(resolve => { finishOld = resolve }))
+    const old = mount(View, options); await flushPromises()
+    const oldSignal = mocks.download.mock.calls[0][1] as AbortSignal
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_user', newValue: JSON.stringify({ id: 2 }) }))
+    expect(reload).toHaveBeenCalledOnce()
+    expect(oldSignal.aborted).toBe(true)
+    old.unmount()
+    mocks.auth.user.id = 2
+    const next = mount(View, options); wrappers.push(next); await flushPromises()
+    finishOld(new Blob(['old'])); await flushPromises()
+    expect(mocks.keys).toHaveBeenCalledTimes(2)
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+    expect(mocks.download).toHaveBeenCalledTimes(2)
+    expect(next.text()).toContain('new account')
+    expect(next.text()).not.toContain('previous image')
+    expect(next.find('img').exists()).toBe(true)
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([['new', ['other']], ['legacy', undefined]])('keeps an active shared image when deleting a referencing task (%s)', async (_, removed) => {
+    vi.stubGlobal('confirm', () => true)
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const other = { ...asset, id: 'other' }
+    const second = { ...complete, id: 'job-2', input: { ...previous, reference_ids: [asset.id] }, assets: [other], items: [{ ...complete.items[0], asset_id: other.id }] }
+    mocks.list.mockResolvedValue([second, complete])
+    mocks.remove.mockResolvedValue(removed)
+    mocks.assetInfo.mockRejectedValue({ status: 404 })
+    let finish!: (file: Blob) => void
+    const read = new Promise<Blob>(resolve => { finish = resolve })
+    mocks.download.mockImplementation((id: string) => id === asset.id ? read : Promise.resolve(new Blob(['other'])))
+    const wrapper = await ready()
+    await wrapper.findAll('button').filter(b => b.text() === 'imageWorkbench.useReference')[1].trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === 'imageWorkbench.delete')!.trigger('click'); await flushPromises()
+    expect(mocks.remove).toHaveBeenCalledWith('job-2')
+    expect(mocks.assetInfo.mock.calls).toEqual(removed ? [] : [['other']])
+    expect(mocks.download.mock.calls.find(([id]) => id === asset.id)![1].aborted).toBe(false)
+    finish(new Blob(['shared'])); await flushPromises()
+    expect(wrapper.findAll('img')).toHaveLength(2)
+    expect(mocks.download).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([true, false])('preserves a shared result from another page (response received: %s)', async received => {
+    vi.stubGlobal('confirm', () => true)
+    vi.stubGlobal('IntersectionObserver', undefined)
+    mocks.list.mockResolvedValue([{ ...complete }])
+    if (received) mocks.removeResult.mockResolvedValue({ retained: true })
+    else {
+      mocks.removeResult.mockRejectedValue(new Error('response lost'))
+      mocks.get.mockResolvedValue({ ...complete, assets: [], items: [] })
+      mocks.assetInfo.mockResolvedValue(asset)
+    }
+    const wrapper = await ready()
+    const action = (name: string) => wrapper.findAll('button').find(b => b.text() === `imageWorkbench.${name}`)!
+    await action('useReference').trigger('click')
+    await action('deleteImage').trigger('click'); await flushPromises()
+    expect(wrapper.findAll('article')).toHaveLength(0)
+    expect(mocks.removeResult).toHaveBeenCalledOnce()
+    expect(mocks.assetInfo.mock.calls).toEqual(received ? [] : [[asset.id]])
+    expect(wrapper.findAll('img')).toHaveLength(1)
+    await wrapper.get('[data-testid=txt2img]').trigger('click')
+    await wrapper.get('[data-testid=img2img]').trigger('click'); await flushPromises()
+    expect(wrapper.findAll('img')).toHaveLength(1)
+    expect(mocks.download).toHaveBeenCalledOnce()
+  })
+
+  it('previews uploaded bytes locally and refetches only after a decode failure', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    mocks.upload.mockResolvedValue({ ...asset, draft: true })
+    const wrapper = await ready()
+    await wrapper.get('[data-testid=img2img]').trigger('click')
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { value: [new File(['abc'], 'a.png', { type: 'image/png' })] })
+    await input.trigger('change'); await flushPromises()
+    expect(mocks.download).not.toHaveBeenCalled()
+    await wrapper.get('img').trigger('error')
+    await wrapper.findAll('button').find(b => b.text() === 'imageWorkbench.retryImage')!.trigger('click')
+    await flushPromises()
+    expect(mocks.download).toHaveBeenCalledOnce()
+    expect(wrapper.find('img').exists()).toBe(true)
+  })
 
   it('shows the estimated billing tier for all 27 presets and aligned custom sizes', async () => {
     const wrapper = await ready()

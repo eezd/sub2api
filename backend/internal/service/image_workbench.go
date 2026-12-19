@@ -239,7 +239,7 @@ func (s *ImageWorkbenchService) Upload(ctx context.Context, uid int64, name stri
 	return a, err
 }
 
-func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) (WorkbenchAsset, WorkbenchReadSeekCloser, error) {
+func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) (WorkbenchAsset, io.ReadCloser, error) {
 	a, err := s.repo.Asset(ctx, uid, id)
 	if err != nil {
 		return a, nil, err
@@ -248,7 +248,7 @@ func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) 
 		return a, nil, infraerrors.Conflict("IMAGE_WORKBENCH_DELETING", "图片正在删除，请稍后重试")
 	}
 	if a.StorageBackend == "s3" {
-		f, err := s.storage.open(a)
+		f, err := s.storage.open(ctx, a)
 		return a, f, err
 	}
 	f, err := os.Open(s.assetPath(uid, id))
@@ -258,8 +258,20 @@ func (s *ImageWorkbenchService) Open(ctx context.Context, uid int64, id string) 
 func (s *ImageWorkbenchService) DeleteAsset(ctx context.Context, uid int64, id string) error {
 	return s.repo.DeleteAsset(ctx, uid, id, func(a WorkbenchAsset) error { return s.removeAsset(uid, a) })
 }
-func (s *ImageWorkbenchService) Delete(ctx context.Context, uid int64, id string) error {
-	return s.repo.Delete(ctx, uid, id, func(a WorkbenchAsset) error { return s.removeAsset(uid, a) })
+func (s *ImageWorkbenchService) Delete(ctx context.Context, uid int64, id string) ([]string, error) {
+	// 仓储只对独占素材调用清理回调。事务提交成功前不向前端确认任何回收结果。
+	removed := []string{}
+	err := s.repo.Delete(ctx, uid, id, func(a WorkbenchAsset) error {
+		if err := s.removeAsset(uid, a); err != nil {
+			return err
+		}
+		removed = append(removed, a.ID)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return removed, nil
 }
 
 type WorkbenchImageCursor struct {

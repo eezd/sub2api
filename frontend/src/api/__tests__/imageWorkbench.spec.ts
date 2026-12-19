@@ -13,6 +13,14 @@ describe('imageWorkbench API', () => {
     expect(await imageWorkbenchAPI.removeResult('task', 'file')).toEqual({ retained: true })
     expect(client.delete).toHaveBeenCalledWith('/image-workbench/tasks/task/images/file')
   })
+  it('distinguishes shared-only cleanup from older servers without a removal list', async () => {
+    client.delete.mockResolvedValueOnce({ data: { removed_asset_ids: ['a'] } })
+      .mockResolvedValueOnce({ data: { removed_asset_ids: [] } }).mockResolvedValueOnce({ data: null })
+    expect(await imageWorkbenchAPI.remove('task')).toEqual(['a'])
+    expect(client.delete).toHaveBeenCalledWith('/image-workbench/tasks/task')
+    expect(await imageWorkbenchAPI.remove('shared')).toEqual([])
+    expect(await imageWorkbenchAPI.remove('old')).toBeUndefined()
+  })
   it('reads the admin gallery through its own endpoints', async () => {
     const cursor = '2026-12-18T09:01:02.123456Z,16b3b333-a2f5-4127-93f4-7413dc94590a'
     await imageWorkbenchAPI.adminImages(cursor, 'reference', 7)

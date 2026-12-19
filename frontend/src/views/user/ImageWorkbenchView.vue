@@ -132,11 +132,13 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import WorkbenchImage from '@/components/image-workbench/WorkbenchImage.vue'
+import { provideImageCache } from '@/components/image-workbench/imageCache'
 import { ratios, resolutions, useImageSize } from '@/components/image-workbench/useImageSize'
 import { useModelSelectionPreference } from '@/composables/useModelSelectionPreference'
 import { imageWorkbenchAPI as api, type WorkbenchAsset, type WorkbenchInput, type WorkbenchJob, type WorkbenchLimits, type WorkbenchProtocol } from '@/api/imageWorkbench'
 
 const { t } = useI18n()
+const imageCache = provideImageCache(api.download)
 const workspace = ref<HTMLElement>()
 const fullscreen = ref(false)
 const keys = ref<{ id: number; name: string }[]>([]), keyID = ref<number | null>(null)
@@ -226,6 +228,7 @@ async function uploadFiles(files: File[]) {
     for (const f of files) {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type) || !f.size || f.size > fileLimit) throw new Error(t('imageWorkbench.fileError'))
       const a = await api.upload(f)
+      imageCache.put(a.id, f.slice(0, f.size, a.mime_type))
       drafts.value.push(a); references.value.push(a)
       await refreshLimits()
       if (!limits.value) break
@@ -240,6 +243,7 @@ async function deleteDraft(a: WorkbenchAsset) {
   working.value = true
   try {
     await api.removeAsset(a.id)
+    imageCache.remove(a.id)
     drafts.value = drafts.value.filter(x => x.id !== a.id)
     references.value = references.value.filter(x => x.id !== a.id)
     await refreshLimits()
@@ -308,6 +312,21 @@ async function cancelJob(job: WorkbenchJob) {
   try { await api.cancel(job.id); notice.value = t('imageWorkbench.cancelling') }
   catch (err) { showError(err) } finally { working.value = false }
 }
+// 删除响应丢失或旧版本没有回收清单时，任务列表可能尚未加载到共享素材的另一页。
+async function checkRemovedImage(id: string) {
+  if (jobs.value.some(job => job.input.reference_ids.includes(id) || job.items.some(item => item.asset_id === id))) return
+  try {
+    const asset = await api.assetInfo(id)
+    if (asset.deleting) forgetImages([id])
+  } catch (err) {
+    if (err && typeof err === 'object' && 'status' in err && err.status === 404) forgetImages([id])
+    else showError(err)
+  }
+}
+function forgetImages(ids: string[]) {
+  for (const id of ids) imageCache.remove(id)
+  references.value = references.value.filter(a => !ids.includes(a.id))
+}
 async function deleteResult(j: WorkbenchJob, id: string) {
   if (!window.confirm(t('imageWorkbench.deleteImageConfirm'))) return
   working.value = true; notice.value = ''; error.value = ''
@@ -317,6 +336,7 @@ async function deleteResult(j: WorkbenchJob, id: string) {
       j.items = j.items.filter(item => item.asset_id !== id)
       j.assets = j.assets.filter(a => a.id !== id)
       if (retained) notice.value = t('imageWorkbench.retained')
+      else forgetImages([id])
     } catch (err) {
       showError(err)
       // 删除意图可能已经落库，即使响应丢失也先核对结果。
@@ -325,8 +345,9 @@ async function deleteResult(j: WorkbenchJob, id: string) {
       const asset = latest.assets.find(a => a.id === id)
       if (asset && !asset.deleting) return
       if (!asset) error.value = ''
+      if (asset?.deleting) forgetImages([id])
+      else await checkRemovedImage(id)
     }
-    references.value = references.value.filter(a => a.id !== id)
     await refreshLimits()
   } catch (readError) { showError(readError) } finally { working.value = false }
 }
@@ -334,11 +355,14 @@ async function deleteJob(j: WorkbenchJob) {
   if (!window.confirm(t('imageWorkbench.deleteConfirm'))) return
   working.value = true; error.value = ''
   try {
-    await api.remove(j.id)
-    const ids = new Set([...j.input.reference_ids, ...j.assets.map(a => a.id)])
-    references.value = references.value.filter(a => !ids.has(a.id))
+    const removed = await api.remove(j.id)
     jobs.value = jobs.value.filter(old => old.id !== j.id)
     if (hasMore.value) page = Math.floor(jobs.value.length / 30)
+    if (removed) forgetImages(removed)
+    else {
+      const ids = new Set([...j.input.reference_ids, ...j.assets.map(a => a.id)])
+      for (const id of ids) await checkRemovedImage(id)
+    }
     await refreshLimits()
   } catch (err) { showError(err) } finally { working.value = false }
 }
@@ -361,7 +385,9 @@ async function reuseJob(j: WorkbenchJob) {
 }
 async function download(job: WorkbenchJob, id: string) {
   try {
-    const asset = job.assets.find(a => a.id === id), blob = await api.download(id), url = URL.createObjectURL(blob)
+    const asset = job.assets.find(a => a.id === id), blob = await imageCache.get(id)
+    if (imageCache.closed.value) return
+    const url = URL.createObjectURL(blob)
     const link = document.createElement('a'); link.href = url; link.download = asset?.filename ?? 'image.png'; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
   } catch (err) { showError(err) }
 }

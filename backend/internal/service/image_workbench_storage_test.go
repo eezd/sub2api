@@ -3,6 +3,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
+	"testing/synctest"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -71,7 +75,7 @@ func TestWorkbenchPrivateStorageAndMissingConfiguration(t *testing.T) {
 	s.storage = storage
 	s.repo = workbenchReferenceStore{asset: a}
 	s.cleanupUnregistered(1, a)
-	f, err := storage.open(a)
+	f, err := storage.open(context.Background(), a)
 	require.NoError(t, err)
 	got, err := io.ReadAll(f)
 	require.NoError(t, err)
@@ -79,9 +83,124 @@ func TestWorkbenchPrivateStorageAndMissingConfiguration(t *testing.T) {
 	require.NoError(t, f.Close())
 	s.repo = workbenchReferenceStore{}
 	s.cleanupUnregistered(1, a)
-	_, err = storage.open(a)
+	_, err = storage.open(context.Background(), a)
 	require.ErrorIs(t, err, ErrWorkbenchStorage)
 	require.NotContains(t, err.Error(), workbenchS3Endpoint)
+}
+
+type workbenchTestBody struct {
+	*bytes.Reader
+	closed bool
+}
+
+func (b *workbenchTestBody) Close() error { b.closed = true; return nil }
+
+func TestWorkbenchStreamHidesStorageErrors(t *testing.T) {
+	stream := &workbenchImageStream{reader: iotest.ErrReader(io.ErrUnexpectedEOF)}
+	_, err := io.ReadAll(stream)
+	require.ErrorIs(t, err, ErrWorkbenchStorage)
+}
+
+type workbenchBlockedBody struct{ ctx context.Context }
+
+func (b workbenchBlockedBody) Read([]byte) (int, error) {
+	<-b.ctx.Done()
+	return 0, b.ctx.Err()
+}
+
+func (workbenchBlockedBody) Close() error { return nil }
+
+func TestWorkbenchStreamTimeouts(t *testing.T) {
+	for _, scenario := range []string{"slow consumer", "headers", "body", "total"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				data := append(workbenchTestPNG(t), make([]byte, 128<<10)...)
+				a := WorkbenchAsset{ObjectKey: "private/image", Size: int64(len(data)), MimeType: "image/png", Width: 2, Height: 2}
+				storage := workbenchTestStorage(t)
+				options := storage.client.Options()
+				var requestCtx context.Context
+				client := &http.Client{Timeout: workbenchStorageTimeout, Transport: workbenchRoundTripper(func(r *http.Request) (*http.Response, error) {
+					requestCtx = r.Context()
+					if scenario == "headers" {
+						<-requestCtx.Done()
+						return nil, requestCtx.Err()
+					}
+					var body io.ReadCloser = io.NopCloser(bytes.NewReader(data))
+					if scenario == "body" {
+						body = workbenchBlockedBody{ctx: requestCtx}
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: body, Request: r}, nil
+				})}
+				options.HTTPClient = client
+				storage.client = s3.New(options)
+				start := time.Now()
+				f, err := storage.open(context.Background(), a)
+				require.Equal(t, workbenchStorageTimeout, client.Timeout)
+				if scenario == "headers" || scenario == "body" {
+					require.Error(t, err)
+					require.Equal(t, workbenchStorageTimeout, time.Since(start))
+					return
+				}
+				require.NoError(t, err)
+				defer func() { require.NoError(t, f.Close()) }()
+				if scenario == "total" {
+					<-requestCtx.Done()
+					require.Equal(t, workbenchStreamTimeout, time.Since(start))
+					return
+				}
+				var received bytes.Buffer
+				_, err = io.CopyN(&received, f, 32<<10)
+				require.NoError(t, err)
+				time.Sleep(84 * time.Second)
+				require.NoError(t, requestCtx.Err())
+				_, err = io.Copy(&received, f)
+				require.NoError(t, err)
+				require.Equal(t, data, received.Bytes())
+			})
+		})
+	}
+}
+
+func TestWorkbenchStorageStreamsValidatedHeader(t *testing.T) {
+	data := append(workbenchTestPNG(t), make([]byte, 128<<10)...)
+	a := WorkbenchAsset{ObjectKey: "private/image", Size: int64(len(data)), MimeType: "image/png", Width: 2, Height: 2}
+	var requestCtx context.Context
+	var body *workbenchTestBody
+	var headers http.Header
+	storage := workbenchTestStorage(t)
+	options := storage.client.Options()
+	options.HTTPClient = &http.Client{Transport: workbenchRoundTripper(func(r *http.Request) (*http.Response, error) {
+		requestCtx = r.Context()
+		body = &workbenchTestBody{Reader: bytes.NewReader(data)}
+		return &http.Response{StatusCode: 200, Header: headers, Body: body, Request: r}, nil
+	})}
+	storage.client = s3.New(options)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f, err := storage.open(ctx, a)
+	require.NoError(t, err)
+	require.Greater(t, body.Len(), len(data)/2, "打开图片不应提前读完整个对象")
+	require.False(t, body.closed)
+	got, err := io.ReadAll(f)
+	require.NoError(t, err)
+	require.Equal(t, data, got)
+	require.NoError(t, f.Close())
+	require.True(t, body.closed)
+	f, err = storage.open(ctx, a)
+	require.NoError(t, err)
+	require.NoError(t, requestCtx.Err())
+	cancel()
+	require.ErrorIs(t, requestCtx.Err(), context.Canceled)
+	require.NoError(t, f.Close())
+	invalid := a
+	invalid.Width++
+	_, err = storage.open(context.Background(), invalid)
+	require.Error(t, err)
+	require.True(t, body.closed)
+	headers = http.Header{"Content-Length": {"123"}}
+	_, err = storage.open(context.Background(), a)
+	require.ErrorIs(t, err, ErrWorkbenchStorage)
+	require.True(t, body.closed)
 }
 
 func TestPrivateMediaConfigurationPrecedence(t *testing.T) {
@@ -118,7 +237,7 @@ func TestWorkbenchLegacyS3KeyStillReadable(t *testing.T) {
 	data := workbenchTestPNG(t)
 	a := WorkbenchAsset{ObjectKey: "canvas/7/legacy", Size: int64(len(data)), MimeType: "image/png", Width: 2, Height: 2}
 	require.NoError(t, storage.put(a, data))
-	f, err := storage.open(a)
+	f, err := storage.open(context.Background(), a)
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
 	require.Equal(t, "image-workbench/7/new", workbenchObjectKey(7, "new"))

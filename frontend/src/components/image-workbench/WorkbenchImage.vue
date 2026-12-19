@@ -7,7 +7,7 @@
         <span :class="{ 'sr-only': compact }">{{ t('imageWorkbench.loadingImage') }}</span>
       </span>
       <button v-if="url" type="button" class="h-full w-full" :disabled="!ready" :aria-label="t('imageWorkbench.preview')" @click="expanded = true">
-        <img :src="url" :alt="alt" class="h-full w-full object-contain" :class="{ 'opacity-0': !ready }" @load="ready = true" @error="failed = true" />
+        <img :key="url" :src="url" :alt="alt" class="h-full w-full object-contain" :class="{ 'opacity-0': !ready }" @load="ready = true" @error="imageFailed" />
       </button>
     </template>
     <Teleport to="body">
@@ -22,9 +22,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { imageWorkbenchAPI as api } from '@/api/imageWorkbench'
+import { useImageCache } from './imageCache'
 
-const props = defineProps<{ id: string; alt: string; admin?: boolean; compact?: boolean }>()
+const props = defineProps<{ id: string; alt: string; compact?: boolean }>()
+const cache = useImageCache()
 const { t } = useI18n()
 const container = ref<HTMLElement>()
 const url = ref(''), ready = ref(false), failed = ref(false), expanded = ref(false)
@@ -39,14 +40,19 @@ function clear() {
   url.value = ''
   ready.value = false
 }
+function imageFailed() {
+  cache.remove(props.id)
+  clear()
+  failed.value = true
+}
 async function load() {
+  if (cache.closed.value) return
   clear()
   failed.value = false
   const controller = new AbortController()
   request = controller
   try {
-    const download = props.admin ? api.adminDownload : api.download
-    const blob = await download(props.id, controller.signal)
+    const blob = await cache.get(props.id, controller.signal)
     if (!controller.signal.aborted) url.value = URL.createObjectURL(blob)
   } catch {
     if (!controller.signal.aborted) failed.value = true
@@ -62,6 +68,10 @@ watch(expanded, open => {
     if (!visible) clear()
   }
 })
+watch(cache.closed, () => {
+  expanded.value = false
+  clear()
+}, { flush: 'sync' })
 watch(() => props.id, () => {
   expanded.value = false
   failed.value = false
@@ -74,11 +84,11 @@ onMounted(() => {
     void load()
     return
   }
-  observer = new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting
+  observer = new IntersectionObserver(entries => {
+    visible = entries[entries.length - 1].isIntersecting
     if (!visible && !expanded.value) clear()
     if (visible && !failed.value && !request) void load()
-  }, { rootMargin: '400px' })
+  })
   observer.observe(container.value!)
 })
 onBeforeUnmount(() => {
