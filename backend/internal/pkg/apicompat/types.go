@@ -41,6 +41,8 @@ type AnthropicRequest struct {
 // AnthropicOutputConfig controls output generation parameters.
 type AnthropicOutputConfig struct {
 	Effort string `json:"effort,omitempty"` // "low" | "medium" | "high" | "max"
+	// Format requests structured output: {"type":"json_schema","schema":{...}}.
+	Format json.RawMessage `json:"format,omitempty"`
 }
 
 // AnthropicThinking configures extended thinking in the Anthropic API.
@@ -835,6 +837,7 @@ type ResponsesStreamEvent struct {
 	ContentIndex int    `json:"content_index,omitempty"`
 	Delta        string `json:"delta,omitempty"`
 	Text         string `json:"text,omitempty"`
+	Refusal      string `json:"refusal,omitempty"`
 	ItemID       string `json:"item_id,omitempty"`
 
 	// response.function_call_arguments.delta / done

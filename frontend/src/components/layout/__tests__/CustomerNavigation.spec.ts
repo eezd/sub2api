@@ -144,6 +144,16 @@ describe('customer navigation rendered behavior', () => {
     await flushPromises()
     expect(wrapper!.find('[aria-haspopup="dialog"]').exists()).toBe(false)
   })
+  it('keeps the QQ sidebar entry active on direct subpage visits and clears it when leaving', async () => {
+    fixture.auth.isAdmin = true
+    const router = await setup()
+    await router.push('/admin/qqbot/records')
+    await flushPromises()
+    expect(wrapper!.get('nav a.sidebar-link-active[aria-current="page"]').attributes('href')).toBe('/admin/qqbot/overview')
+    await router.push('/admin/lottery')
+    await flushPromises()
+    expect(wrapper!.get('nav a.sidebar-link-active').attributes('href')).toBe('/admin/lottery')
+  })
   it('groups load balancing and collaboration under smart ops and preserves simple mode', async () => {
     fixture.auth.isAdmin = true
     const router = await setup()
@@ -227,7 +237,7 @@ describe('customer navigation rendered behavior', () => {
     const router = await setup(true)
     await router.push('/admin/load-balancer')
     await flushPromises()
-    const entries = ['/admin/load-balancer', '/admin/media-generation', '/admin/images', '/admin/collaboration']
+    const entries = ['/admin/load-balancer', '/admin/media-generation', '/admin/images', '/admin/collaboration', '/admin/announcements']
     for (const path of entries) {
       expect(wrapper!.get(`a[href="${path}"]`).element.parentElement!.querySelector('[data-testid="new-feature-badge"]')).not.toBeNull()
     }

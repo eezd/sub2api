@@ -1,3 +1,4 @@
+import publicTransit from './publicTransit'
 import subsiteAdmin from './subsiteAdmin'
 import companySites from './companySites'
 import teams from './teams'
@@ -17,6 +18,7 @@ import accountTestTiming from './accountTestTiming'
 import openaiAuth from './openaiAuth'
 import upstreamEntities from './upstreamEntities'
 import channelConfig from './channelConfig'
+import priceCatalog from './priceCatalog'
 import mediaGeneration from './mediaGeneration'
 import profitOps from './profitOps'
 import upstreamOps from './upstreamOps'
@@ -91,6 +93,7 @@ export default {
   channelOps,
   upstreamOps,
   channelConfig,
+  priceCatalog,
   mediaGeneration,
   profitOps,
   controlledExperiments,
@@ -219,6 +222,7 @@ export default {
   adminAccessKeys,
   mcp,
   apps: {
+    adminDescription: '管理 OAuth 应用和用户授权，查看各应用的调用量与费用。',
     accountChanged: '登录账号已变更，请重新打开应用。',
     group_unavailable: '分组不可用，请确认分组权限或订阅状态。',
     model_unavailable: '默认模型不可用，请联系管理员。',
@@ -259,7 +263,7 @@ export default {
     scope_required: '启用前至少选择一项权限。', parent_origin_required: '内嵌应用必须设置至少一个允许的父来源。',
     scopes: { profile: '读取用户标识与昵称', email: '读取邮箱', 'balance:read': '查询余额或订阅', 'usage:read': '查询应用消费', 'models:read': '查看模型', 'inference:invoke': '调用模型', offline_access: '离线刷新授权' }
   },
-  ...landing,
+  ...landing, ...publicTransit,
   ...common,
   ...dashboard,
   ...channelMonitorV2,

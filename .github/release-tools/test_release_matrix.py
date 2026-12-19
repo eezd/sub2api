@@ -17,11 +17,11 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_ARCHIVE = ROOT / '.github/workflow-archive/legacy-github-actions'
-# New v2.28.7+1 upstream workflows are inert, byte-for-byte historical archives,
+# The v2.28.7+1 additions track the exact workflow bytes from upstream v2.30.2,
 # not part of the older archived release trigger simulation below.
 UPSTREAM_ARCHIVE_SHA256 = {
-    'oauth-pool-evidence.yml': 'be371803565886859ba3425f5c809c28b52710f5664dc0abeb6b7811364a1f11',
-    'protocol-regressions.yml': '9dea64978d0f4408e99144160ae7d7ee5bb02a67ccedec1eaeff39dba10a75b3',
+    'oauth-pool-evidence.yml': 'ccbdaf541ea29ca0dc25bd0d86b5c7f5f8315b20abe6e5a59aebdf68a5d0de80',
+    'protocol-regressions.yml': 'dcfd7efbc87b934e70c32a2b65fd548636b6aa25b6fc22b4499ed56bba449108',
     'upstream-balance-recovery-screenshots.yml': 'fb076120032470572740f6e66b8750ac7e867ec07ebd3467106d77e355423a19',
     'video-task-evidence.yml': '7191baba498efb36a4eb16f63ff93585d2f31f1cf3344af3eaa1e4bd3bc372e0',
 }

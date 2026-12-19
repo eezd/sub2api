@@ -26,8 +26,8 @@ HEX = re.compile(r'[0-9a-f]{40}')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'v([0-9]+\.[0-9]+\.[0-9]+)-custom\.([0-9]+)')
 # Update only after an explicitly approved integration of a new official upstream release.
-UPSTREAM_TAG = 'v2.29.6'
-UPSTREAM_COMMIT = 'bad1edee867ec1055bb9d1ab6013455b8a6d2c9f'
+UPSTREAM_TAG = 'v2.30.2'
+UPSTREAM_COMMIT = '70fbbaf08dc927d82e28d7051879ec4f09596e15'
 HISTORY_MODE = 'gitea'  # forgejo-imports is an explicitly approved historical deployment only.
 WORKFLOW = 'release.yml'
 LEGACY_WORKFLOW = 'sub2api-manual-release.yml'

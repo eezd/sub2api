@@ -124,6 +124,9 @@ export default {
             subscriptionOnly: '用户端购买页只保留订阅套餐，侧边栏入口显示为「订阅」，余额充值下单会被拒绝；兑换码、返利等余额入账不受影响。',
           },
         },
+        publicTransit: {
+          title: '公开资料出口', description: '开放标准公开快照接口，并可选开放可视化页面。', configureLink: '打开公开资料页面', previewLink: '在后台预览', apiEnabled: '公开资料接口', apiEnabledHint: '公开目录中的分组名称、模型、价格、缓存命中和可用性。启用前请检查公开名称。', pageEnabled: '公开资料页面', pageEnabledHint: '开放 /public/transit 给访客访问。'
+        },
         modelPlaza: {
           title: '模型广场',
           description: '以分组为单位向访客展示可用模型与价格的公开页面。默认关闭。',
@@ -626,9 +629,9 @@ export default {
         grokBaseURLModeUSWest2: '区域 API（us-west-2）',
         grokBaseURLModeEUWest1: '区域 API（eu-west-1）',
         openaiTTFTMode: 'OpenAI Responses 首 token 统计口径',
-        openaiTTFTModeSemantic: '历史兼容（语义事件）',
+        openaiTTFTModeSemantic: '上游响应开始',
         openaiTTFTModeVisible: '真实可见输出',
-        openaiTTFTModeHint: '默认使用历史兼容口径，首个非预置语义事件即记录 first_token_ms。选择真实可见输出后，仅在首个非空文本、工具参数或图片内容到达时记录。',
+        openaiTTFTModeHint: '默认在收到 response.created、response.in_progress、推理增量或首个语义输出时记录 first_token_ms，以最早者为准；不代表客户端已经看到文字。选择真实可见输出后，仅在首个非空文本、工具参数或图片内容到达时记录。',
         fingerprintUnification: '指纹统一化',
         fingerprintUnificationHint: '统一共享同一 OAuth 账号的用户的 X-Stainless-* 请求头。关闭后透传客户端原始请求头。',
         metadataPassthrough: 'Metadata 透传',
@@ -885,6 +888,9 @@ export default {
         configGuide: '支付配置指南',
         enabled: '启用支付',
         enabledHint: '启用或禁用支付系统',
+        catfkEnabled: '启用卡网充值',
+        catfkShop: '云猫店铺 URL',
+        catfkHint: '开启并填写有效的云猫店铺 URL 后，侧边栏才会显示卡网充值，并隐藏同地址的自定义菜单。',
         enabledPaymentTypes: '启用的服务商',
         enabledPaymentTypesHint: '禁用服务商将同时禁用对应的实例。',
         findProvider: '正在寻找合适的易支付服务商？',

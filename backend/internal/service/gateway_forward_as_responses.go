@@ -48,7 +48,7 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 
-	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+	normalizedBody, normalized, err := normalizeResponsesLegacyIngress(body, legacyResponsesIngressOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +92,7 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, err
 	}
 	responsesReq.Model = mappedModel
-	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(&responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true})
+	anthropicReq, err := apicompat.ResponsesToAnthropicRequestWithOptions(&responsesReq, apicompat.ResponsesToAnthropicOptions{StrictMedia: true, NativeTarget: true})
 	if err != nil {
 		var mediaErr *apicompat.AnthropicMediaError
 		if errors.As(err, &mediaErr) || isClaude55SignedThinkingModel(mappedModel) {
@@ -257,6 +257,10 @@ func (s *GatewayService) ForwardAsResponses(
 	// 13. Handle normal response (convert Anthropic → Responses)
 	var result *ForwardResult
 	var handleErr error
+	if len(anthropicReq.StopSeqs) > 0 {
+		c.Set(anthropicCompatStopsKey, anthropicReq.StopSeqs)
+		defer c.Set(anthropicCompatStopsKey, nil)
+	}
 	if clientStream {
 		writerSizeBeforeStream := c.Writer.Size()
 		result, handleErr = s.handleResponsesStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
@@ -521,7 +525,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 
 		observer.ObserveAnthropic([]byte(payload))
 		usage.observeAntiDistillationEvent([]byte(payload))
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		// Stop queued success events after a terminal safety rejection.
 		if event.Type == "error" {
 			break
@@ -605,6 +609,7 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	}
 
 	// Update usage from accumulated delta
+	streamStatus.finalizeEmptyCompletionUsage(&usage, nil)
 	normalizeAnthropicEventUsageForResponses(&apicompat.AnthropicStreamEvent{Message: finalResp}, usage)
 
 	// Convert to Responses format
@@ -686,7 +691,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	var usage ClaudeUsage
 	var firstTokenMs *int
-	firstChunk := true
 	writerSizeBeforeStream := c.Writer.Size()
 
 	stream := newAnthropicCompatStream(s.cfg, c, resp, "forward_as_responses", requestID)
@@ -712,11 +716,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	// processEvent handles a single parsed Anthropic SSE event.
 	processEvent := func(event *apicompat.AnthropicStreamEvent) {
-		if firstChunk {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
 
 		// Extract usage from message_delta
 		if event.Type == "message_delta" && event.Usage != nil {
@@ -780,6 +779,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		if stream.clientDisconnected {
 			return resultWithUsage(), nil
 		}
+		stream.finalizeEmptyCompletionUsage(&usage, state)
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
 				payload, err := json.Marshal(evt)
@@ -817,7 +817,11 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
-		stream.observe(&event, payload)
+		stream.observeWithUsage(&event, payload, &usage)
+		if firstTokenMs == nil && (stream.sawMessageStart || stream.semanticContent) {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
 		if event.Type == "message_stop" {
 			continue
 		}
@@ -915,5 +919,19 @@ func mapCompatClientError(statusCode int, upstreamMessage string) (int, string) 
 		return statusCode, upstreamMessage
 	default:
 		return http.StatusBadGateway, "Upstream request failed"
+	}
+}
+
+// compatClientErrorType names the Chat Completions error type for the status
+// sent to the client after a non-failover upstream error. A status that
+// describes the caller's own request is invalid_request_error, as upstream
+// reported it; any other status stays server_error.
+func compatClientErrorType(statusCode int) string {
+	switch statusCode {
+	case http.StatusBadRequest, http.StatusNotFound,
+		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return "invalid_request_error"
+	default:
+		return "server_error"
 	}
 }

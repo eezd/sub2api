@@ -41,6 +41,7 @@
                     t(`admin.settings.tabs.${tab.key}`)
                   }}</span>
                 </button>
+                <NewFeatureBadge v-if="tab.key === 'features'" class="settings-tab-badge" :notice-id="NEW_FEATURE_NOTICES.publicTransit" :user-id="authStore.user?.id" />
                 <NewFeatureBadge v-if="tab.key === 'features'" :notice-id="NEW_FEATURE_NOTICES.errorRequestInsights" :user-id="authStore.user?.id" class="settings-tab-badge" />
                 <NewFeatureBadge
                   v-if="tab.key === 'features'"
@@ -99,6 +100,12 @@
                 <NewFeatureBadge
                   v-if="tab.key === 'payment'"
                   :notice-id="NEW_FEATURE_NOTICES.bepusdtPayment"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'payment'"
+                  :notice-id="NEW_FEATURE_NOTICES.catfkRecharge"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -8041,6 +8048,22 @@
         </div>
 
         <div class="card">
+          <div class="flex items-start justify-between gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+            <div>
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{ t('admin.settings.features.publicTransit.title') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.publicTransit" :user-id="authStore.user?.id" /></h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('admin.settings.features.publicTransit.description') }}</p>
+            </div>
+            <router-link to="/admin/public-transit" class="shrink-0 text-sm font-medium text-primary-600 hover:underline dark:text-primary-400">
+              {{ t('admin.settings.features.publicTransit.previewLink') }}
+            </router-link>
+          </div>
+          <div class="space-y-5 p-6">
+            <div class="flex items-center justify-between"><div><label class="text-sm font-medium">{{ t('admin.settings.features.publicTransit.apiEnabled') }}</label><p class="mt-0.5 text-xs text-gray-500">{{ t('admin.settings.features.publicTransit.apiEnabledHint') }}</p></div><Toggle v-model="form.public_transit_enabled" /></div>
+            <div class="flex items-center justify-between border-t border-gray-100 pt-5" :class="{ 'opacity-60': !form.public_transit_enabled }"><div><label class="text-sm font-medium">{{ t('admin.settings.features.publicTransit.pageEnabled') }}</label><p class="mt-0.5 text-xs text-gray-500">{{ t('admin.settings.features.publicTransit.pageEnabledHint') }}</p></div><Toggle v-model="form.public_transit_page_enabled" :disabled="!form.public_transit_enabled" /></div>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 id="settings-section-features-site-billing-mode" tabindex="-1" class="text-lg font-semibold text-gray-900 dark:text-white">
               {{ t('admin.settings.features.siteBillingMode.title') }}
@@ -9260,6 +9283,37 @@
                   </div>
                 </div>
               </template>
+            </div>
+          </div>
+
+          <div class="card space-y-4 p-6">
+            <div class="flex items-center justify-between gap-4">
+              <div>
+                <div class="flex items-center gap-2">
+                  <h2 id="catfk-enabled-label" class="font-medium text-gray-900 dark:text-white">
+                    {{ t("admin.settings.payment.catfkEnabled") }}
+                  </h2>
+                  <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.catfkRecharge" :user-id="authStore.user?.id" />
+                </div>
+                <p class="text-sm text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.payment.catfkHint") }}
+                </p>
+              </div>
+              <Toggle
+                v-model="form.catfk_enabled"
+                aria-labelledby="catfk-enabled-label"
+                data-testid="catfk-enabled-toggle"
+              />
+            </div>
+            <div v-if="form.catfk_enabled">
+              <label class="input-label" for="catfk-shop-url">{{ t("admin.settings.payment.catfkShop") }}</label>
+              <input
+                id="catfk-shop-url"
+                v-model.trim="form.catfk_shop_url"
+                class="input"
+                type="url"
+                placeholder="https://catfk.com/shop/store/category"
+              />
             </div>
           </div>
 
@@ -10644,6 +10698,7 @@ type SettingsForm = Omit<
 > & {
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   api_key_multi_group_enabled: boolean;
+  catfk_enabled: boolean;
   api_key_group_quality_routing_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
@@ -10758,6 +10813,8 @@ const form = reactive<SettingsForm>({
   compact_home_enabled: false,
   backend_mode_enabled: false,
   hide_ccs_import_button: false,
+  catfk_enabled: false,
+  catfk_shop_url: "",
   payment_enabled: false,
   risk_control_enabled: false,
   cyber_policy_user_allowlist: "",
@@ -11022,6 +11079,8 @@ const form = reactive<SettingsForm>({
   subscription_enabled: true,
   api_key_multi_group_enabled: true,
   api_key_group_quality_routing_enabled: false,
+  public_transit_enabled: false,
+  public_transit_page_enabled: false,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_require_auth: false,
@@ -12783,6 +12842,8 @@ async function saveSettings() {
         codexWhitelistRows.value,
       ),
       // Payment configuration
+      catfk_enabled: form.catfk_enabled,
+      catfk_shop_url: form.catfk_shop_url,
       payment_enabled: form.payment_enabled,
       risk_control_enabled: form.risk_control_enabled,
       cyber_policy_user_allowlist: form.cyber_policy_user_allowlist,
@@ -12884,6 +12945,8 @@ async function saveSettings() {
       subscription_enabled: form.subscription_enabled,
       api_key_multi_group_enabled: form.api_key_multi_group_enabled,
       api_key_group_quality_routing_enabled: form.api_key_group_quality_routing_enabled,
+      public_transit_enabled: form.public_transit_enabled,
+      public_transit_page_enabled: form.public_transit_enabled && form.public_transit_page_enabled,
       // Model Plaza feature switches + description
       model_plaza_enabled: form.model_plaza_enabled,
       model_plaza_require_auth: form.model_plaza_require_auth,

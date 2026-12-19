@@ -222,6 +222,16 @@ func RegisterUserRoutes(
 			tickets.POST("/:id/reopen", h.SupportTicket.Reopen)
 		}
 
+		if shop := h.Catfk; shop != nil {
+			catfk := authenticated.Group("/catfk")
+			catfk.GET("/products", shop.Products)
+			catfk.POST("/quote", panelRateLimiter.Heavy(), shop.Quote)
+			catfk.POST("/order", panelRateLimiter.Heavy(), shop.Create)
+			catfk.POST("/checkout", panelRateLimiter.Heavy(), shop.Checkout)
+			catfk.POST("/query", shop.Check(false))
+			catfk.POST("/redeem", panelRateLimiter.Heavy(), shop.Check(true))
+		}
+
 		// 卡密兑换
 		redeem := authenticated.Group("/redeem")
 		{

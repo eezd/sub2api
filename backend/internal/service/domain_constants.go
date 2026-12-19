@@ -433,8 +433,10 @@ const (
 	SettingKeyPurchaseSubscriptionURL     = "purchase_subscription_url"     // "购买订阅"页面 URL（作为 iframe src）
 	SettingKeyTableDefaultPageSize        = "table_default_page_size"       // 表格默认每页条数
 	SettingKeyTablePageSizeOptions        = "table_page_size_options"       // 表格可选每页条数（JSON 数组）
-	SettingKeyCustomMenuItems             = "custom_menu_items"             // 自定义菜单项（JSON 数组）
-	SettingKeyCustomEndpoints             = "custom_endpoints"              // 自定义端点列表（JSON 数组）
+	SettingKeyCatfkEnabled                = "catfk_enabled"
+	SettingKeyCatfkShopURL                = "catfk_shop_url"
+	SettingKeyCustomMenuItems             = "custom_menu_items" // 自定义菜单项（JSON 数组）
+	SettingKeyCustomEndpoints             = "custom_endpoints"  // 自定义端点列表（JSON 数组）
 
 	// 默认配置
 	SettingKeyDefaultConcurrency   = "default_concurrency"    // 新用户默认并发量
@@ -624,9 +626,11 @@ const (
 
 	// SettingKeyModelPlazaDescription stores the Markdown blurb rendered at the top of
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
-	SettingKeyModelPlazaDescription  = "model_plaza_description"
-	SettingKeyModelPlazaUSDToCNYRate = "model_plaza_usd_to_cny_rate"
-	SettingKeyModelPlazaCurrency     = "model_plaza_currency"
+	SettingKeyModelPlazaDescription    = "model_plaza_description"
+	SettingKeyModelPlazaUSDToCNYRate   = "model_plaza_usd_to_cny_rate"
+	SettingKeyModelPlazaCurrency       = "model_plaza_currency"
+	SettingKeyPublicTransitEnabled     = "public_transit_enabled"
+	SettingKeyPublicTransitPageEnabled = "public_transit_page_enabled"
 
 	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
 	// not stop or otherwise change already loaded plugin runtimes.
