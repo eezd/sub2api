@@ -132,7 +132,40 @@ class StandaloneSyncTests(SyncFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertTrue(other.exists())
 
-    def test_long_release_body_is_bounded_at_markdown_boundary_and_links_full_gitea_notes(self):
+    def test_release_body_translates_only_exact_source_repo_before_length_check(self):
+        source = 'https://git.example.test/nested/team/tool'
+        target = 'https://github.com/publisher/widget'
+        tag = 'v2.30.2-custom.1'
+        notes = (f'[{tag}]({source}/releases/tag/{tag})\r\n{source}/commit/abc?diff=1#files\r\n'
+                 f'<{source}/compare/a...b> [{tag}]({source})\r\n')
+        other = f'{source}-extra/commit/a {source}.docs/commit/b https://github.com/upstream/tool {target}'
+        with patch.dict(self.module, GITEA_GIT=source + '.git', GITHUB_GIT=target + '.git'):
+            render = self.module['github_release_body']
+            expected = notes.replace(source, target) + other
+            self.assertEqual(render(notes + other, tag), expected)
+            self.assertEqual(render(expected, tag), expected)
+            shortened = notes * 460
+            self.assertGreater(len(shortened), 125_000)
+            self.assertLess(len(shortened.replace(source, target)), 125_000)
+            self.assertEqual(render(shortened, tag), shortened.replace(source, target))
+
+    def test_legacy_notes_require_exact_existing_formal_release_and_original_text(self):
+        version = self.module['Version'].__new__(self.module['Version'])
+        version.tag = version.title = 'v2.29.6-custom.4'
+        version.body = 'https://git.134333.xyz/eezd/sub2api/commit/abc\n'
+        version.target_body = self.module['github_release_body'](version.body, version.tag)
+        release = dict(id=488797364, tag_name=version.tag, name=version.title, draft=False,
+                       prerelease=False, body=version.body.replace('\n', '\r\n'))
+        version.check_release(release)
+        version.check_release(dict(release, body=version.target_body))
+        for change in ({'id': 1}, {'draft': True}, {'body': version.body + 'edited'}):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, '正文冲突'):
+                version.check_release(dict(release, **change))
+        version.tag = version.title = 'v2.30.2-custom.1'
+        with self.assertRaisesRegex(RuntimeError, '正文冲突'):
+            version.check_release(dict(release, id=488860349, tag_name=version.tag, name=version.title))
+
+    def test_long_release_body_is_bounded_at_markdown_boundary_and_links_github_history(self):
         original = ('## Release notes\n\n' + ''.join(f'- Change {i:06d}: details.\n' for i in range(12_000)))
         self.assertGreater(len(original), self.module['GITHUB_RELEASE_BODY_LIMIT'])
         tag = 'v2.27.1-custom.1'
@@ -140,8 +173,9 @@ class StandaloneSyncTests(SyncFixture):
         self.assertLessEqual(len(rendered), self.module['GITHUB_RELEASE_BODY_SAFE_LIMIT'])
         self.assertTrue(rendered.startswith('## Release notes\n\n- Change 000000: details.\n'))
         marker = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
-                  'The complete original notes are available on [Gitea]('
-                  f'https://git.134333.xyz/eezd/sub2api/releases/tag/{tag}).\n')
+                  'Browse the [commit history on GitHub]('
+                  f'https://github.com/eezd/sub2api/commits/{tag}).\n')
+        self.assertNotIn('git.134333.xyz', rendered)
         self.assertTrue(rendered.endswith(marker))
         prefix = rendered[:-len(marker)]
         self.assertTrue(prefix.endswith('details.'))
@@ -283,7 +317,7 @@ class SyncCustomVersionTests(SyncFixture):
 
     def validate_custom_version(self, schema, existing=False, body=None):
         tag = 'v2.22.0-custom.20'
-        body = body if body is not None else '## Synthetic\n\n- Release\n'
+        body = body if body is not None else '## Synthetic\n\n- [Release](https://git.134333.xyz/eezd/sub2api/commit/abc)\n'
         sha = 'a' * 40
         packages = {name: ('synthetic-package-' + name).encode() for name in self.module['package_names'](tag, schema)}
         hashes = {name: hashlib.sha256(data).hexdigest() for name, data in packages.items()}
@@ -333,6 +367,8 @@ class SyncCustomVersionTests(SyncFixture):
             create_payload = next(call.kwargs['payload'] for call in target.json.call_args_list
                                   if call.kwargs.get('method') == 'POST')
             self.assertEqual(create_payload['body'], version.target_body)
+            self.assertNotIn('git.134333.xyz', create_payload['body'])
+            self.assertEqual(entry['body'], body)
             self.assertEqual({call.args[1] for call in target.upload.call_args_list}, set(contents) - {'release-complete.json'})
             self.assertEqual(process.call_count, 1)
             self.assertIn('--all', process.call_args.args[0])

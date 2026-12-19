@@ -39,6 +39,14 @@ SHA = re.compile(r'[0-9a-f]{40}')
 HASH = re.compile(r'[0-9a-f]{64}')
 GITHUB_RELEASE_BODY_LIMIT = 125_000
 GITHUB_RELEASE_BODY_SAFE_LIMIT = 124_000
+# Published before link translation. Only these existing releases can retain the source body.
+LEGACY_NOTE_IDS = {
+    'v2.29.2-custom.2': 481214582,
+    'v2.29.6-custom.1': 486309056,
+    'v2.29.6-custom.2': 487328140,
+    'v2.29.6-custom.3': 488104770,
+    'v2.29.6-custom.4': 488797364,
+}
 PLATFORMS = ('linux/amd64', 'linux/arm64')
 BUILD = 'build.json'
 COMPLETE = 'release-complete.json'
@@ -48,15 +56,18 @@ TOKENS = ('FORGEJO_RELEASE_TOKEN', 'FORGEJO_TOKEN', 'GITHUB_TOKEN', 'GITEA_TOKEN
 
 
 def github_release_body(body, tag):
+    source = GITEA_GIT.removesuffix('.git')
+    target = GITHUB_GIT.removesuffix('.git')
+    # Only translate links into this repository, including Markdown and bare URLs.
+    body = re.sub(re.escape(source) + r'''(?=$|[/#?\s<>"'`)\]])''', target, body)
     if len(body) <= GITHUB_RELEASE_BODY_LIMIT:
         return body
     # GitHub rejects release bodies above 125,000 characters. Keep a margin and
     # cut only at a Markdown paragraph/line boundary; the Gitea copy stays intact.
     body = body.replace('\r\n', '\n')
-    gitea_web = GITEA_API.removesuffix('/api/v1')
-    url = f'{gitea_web}/{GITEA_OWNER}/{GITEA_REPO}/releases/tag/{urllib.parse.quote(tag, safe="")}'
+    url = f'{target}/commits/{urllib.parse.quote(tag, safe="")}'
     suffix = ("\n\n> These release notes exceed GitHub's 125,000-character limit. "
-              f'The complete original notes are available on [Gitea]({url}).\n')
+              f'Browse the [commit history on GitHub]({url}).\n')
     prefix_limit = GITHUB_RELEASE_BODY_SAFE_LIMIT - len(suffix)
     # Cut at a line boundary (prefer a paragraph boundary when nearby).
     line_boundary = body.rfind('\n', 0, prefix_limit)
@@ -734,8 +745,12 @@ class Version:
     def check_release(self, release):
         # GitHub may store Markdown with CRLF; preserve every other content difference.
         body = release.get('body')
+        expected = {self.target_body.replace('\r\n', '\n')}
+        if (self.tag in LEGACY_NOTE_IDS and release.get('id') == LEGACY_NOTE_IDS[self.tag]
+                and release.get('draft') is False):
+            expected.add(self.body.replace('\r\n', '\n'))
         require(release.get('tag_name') == self.tag and release.get('name') == self.title and
-                isinstance(body, str) and body.replace('\r\n', '\n') == self.target_body.replace('\r\n', '\n') and
+                isinstance(body, str) and body.replace('\r\n', '\n') in expected and
                 release.get('prerelease') is False and
                 type(release.get('draft')) is bool, 'GitHub 同名 Release 身份、标题或正文冲突')
 

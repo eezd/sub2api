@@ -93,7 +93,11 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 
 任何目标写入前先核对 GitHub Actions 关闭、权限、历史模式和 main/latest 最小证明，实际写 latest 前再查 scope 外 main 证明与分叉。API Token 可用不等于 Git 推送权限。schema6 每版只复制 **3 附件**（一包、SUMS、build），不复制内部 marker；旧 None/4/5 仍八附件。GHCR `--all --preserve-digests` 保留当前 schema 的全部子清单：schema6 一个、旧版两个。认证及独立匿名索引/子清单成功才转正式；全部验证且无历史缺口才能推进 latest，部分成功仍报告总失败。
 
-正文仅 CRLF/LF 等价，其余内容/空格/末尾换行/标题/身份严格一致。超过 GitHub 125,000 字符才按完整行确定性截短并附 Gitea 原文链接；旧档案原始正文哈希不变。GHCR 首次 private 不自动改可见性、删包重建或虚构 REST 参数；确有需要且获授权时人工将确切包设 Public，再匿名验收。
+GitHub 草稿、发布回读和重跑使用同一份目标正文。`scripts/sync-github.py` 先将当前 Gitea 仓库的完整网页地址换成目标 GitHub 仓库地址，保留提交 SHA、比较区间、查询参数、锚点和第三方链接。替换后超过 125,000 字符才截短，优先按段落或完整行切分，尾注指向 GitHub 对应 TAG 的提交历史。保留 Gitea 原文、原附件及旧档案哈希。验收仅允许 CRLF/LF 差异，标题、空格和末尾换行保持严格校验。
+
+`LEGACY_NOTE_IDS` 仅允许列明的 5 个已发布 GitHub 版本按原 TAG 和 Release ID 保留与来源完全一致的旧正文。新版本、草稿和重建的同名版本均须使用转换后的正文。同步不自动覆盖已有发布说明，历史正文修订需单独授权并回读核对。
+
+GHCR 首次 private 不自动改可见性、删包重建或虚构 REST 参数；确有需要且获授权时人工将确切包设 Public，再匿名验收。
 
 ## 离线验证与未验证边界
 
