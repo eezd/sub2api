@@ -65,22 +65,22 @@ class CustomVersionTests(unittest.TestCase):
                 api.assets({'id': 42})
 
     def test_counter_is_numeric_and_only_uses_pinned_upstream_base(self):
-        self.assertEqual(release.UPSTREAM_TAG, 'v2.30.2')
-        self.assertEqual(release.UPSTREAM_COMMIT, '70fbbaf08dc927d82e28d7051879ec4f09596e15')
-        self.assertEqual(release.version_for([]), 'v2.30.2-custom.1')
-        self.assertEqual(release.version_for({'v2.30.2-custom.2', 'v2.30.2-custom.9',
-                         'v2.30.2-custom.10', 'v2.29.6-custom.999', 'v2.24.1-custom.999',
-                         '20261121-aaaaaaaa', 'v2.30.2'}), 'v2.30.2-custom.11')
+        self.assertEqual(release.UPSTREAM_TAG, 'v2.30.3')
+        self.assertEqual(release.UPSTREAM_COMMIT, '26749ffeac7c5e2b67e7c8f8481dc6e5a36653ca')
+        self.assertEqual(release.version_for([]), 'v2.30.3-custom.1')
+        self.assertEqual(release.version_for({'v2.30.3-custom.2', 'v2.30.3-custom.9',
+                         'v2.30.3-custom.10', 'v2.30.2-custom.999', 'v2.24.1-custom.999',
+                         '20261121-aaaaaaaa', 'v2.30.3'}), 'v2.30.3-custom.11')
 
     def test_remote_tags_and_markerless_legacy_releases_both_occupy_numbers(self):
         api = MagicMock()
-        api.git.return_value = ('a' * 40 + '\trefs/tags/v2.30.2-custom.9\n' +
+        api.git.return_value = ('a' * 40 + '\trefs/tags/v2.30.3-custom.9\n' +
                                 'b' * 40 + '\trefs/tags/v2.24.1-custom.999\n')
-        api.pages.return_value = [{'tag_name': 'v2.30.2-custom.10'}]
+        api.pages.return_value = [{'tag_name': 'v2.30.3-custom.10'}]
         api.assets.return_value = {'checksums.txt': b'legacy'}
         history, unfinished = release.release_history(api)
         self.assertEqual(history, {})  # Historical imports are never completed baselines.
-        self.assertEqual(release.version_for(unfinished), 'v2.30.2-custom.11')
+        self.assertEqual(release.version_for(unfinished), 'v2.30.3-custom.11')
         api.download.assert_not_called()
 
 
@@ -129,7 +129,7 @@ class VerifyBuildTests(unittest.TestCase):
         output, row, run_id = self.build.call_args.args
         self.assertEqual(row['source_sha'], self.commit)
         self.assertEqual(row['source_branch'], 'feature/demo')
-        self.assertEqual(row['version'], 'v2.30.2-custom.1')
+        self.assertEqual(row['version'], 'v2.30.3-custom.1')
         self.assertIn('verification-only label, not allocated', stdout.getvalue())
         self.assertEqual(run_id, '123-1')
         self.engine.assert_called_once_with()
