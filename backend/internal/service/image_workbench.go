@@ -139,8 +139,8 @@ func NewImageWorkbenchService(repo ImageWorkbenchRepository, keys *APIKeyService
 	}
 	s := &ImageWorkbenchService{repo: repo, keys: keys, upstream: upstream, dir: filepath.Join(base, "image-workbench"), requestLimit: limit, cancels: make(map[string]context.CancelFunc)}
 	s.storage = newWorkbenchObjectStorageFromEnv()
-	// 当前单实例部署不接管旧进程的付费请求，启动时明确中断并归还预留空间。
-	if cfg.RunsBackgroundJobs() {
+	// 热重载时旧进程仍在执行付费请求，由它退出时结算任务。仅冷启动回收遗留预留。
+	if cfg.RunsBackgroundJobs() && os.Getenv(SkipStartupSlotCleanupEnv) != "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := repo.Interrupt(ctx); err != nil {

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -217,6 +218,30 @@ func (r *workbenchTaskStore) Finish(_ context.Context, _ int64, _ string, status
 	close(r.done)
 	return nil
 }
+
+type workbenchStartupStore struct {
+	ImageWorkbenchRepository
+	interrupts int
+}
+
+func (r *workbenchStartupStore) Interrupt(context.Context) error {
+	r.interrupts++
+	return nil
+}
+
+func TestWorkbenchStartupRecovery(t *testing.T) {
+	repo := &workbenchStartupStore{}
+	t.Setenv(SkipStartupSlotCleanupEnv, "1")
+	_, err := NewImageWorkbenchService(repo, nil, nil, &config.Config{})
+	require.NoError(t, err)
+	require.Zero(t, repo.interrupts, "replacement worker must not release active reservations")
+
+	t.Setenv(SkipStartupSlotCleanupEnv, "")
+	_, err = NewImageWorkbenchService(repo, nil, nil, &config.Config{})
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.interrupts, "cold startup must recover orphaned jobs")
+}
+
 func TestWorkbenchBackgroundLifecycle(t *testing.T) {
 	for _, cancelTask := range []bool{false, true} {
 		t.Run(map[bool]string{false: "离页继续并保留部分结果", true: "主动取消"}[cancelTask], func(t *testing.T) {
