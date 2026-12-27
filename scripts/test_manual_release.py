@@ -260,7 +260,12 @@ class LocalLifecycleTests(unittest.TestCase):
               patch.object(release, 'continue_release') as publish):
             previous = os.umask(0o077)
             try:
-                with self.assertRaisesRegex(ValueError, 'TLS unavailable'):
+                for private in (False, True):
+                    api.repo.return_value['private'] = private
+                    with self.subTest(private=private), self.assertRaisesRegex(ValueError, 'TLS unavailable'):
+                        release.execute()
+                api.repo.return_value['permissions']['push'] = False
+                with self.assertRaisesRegex(ValueError, 'write access'):
                     release.execute()
             finally:
                 os.umask(previous)
@@ -459,7 +464,7 @@ class PublisherTests(unittest.TestCase):
         self.engine = self.enterContext(patch.object(release, 'worker_build_engine'))
         self.builder = self.enterContext(patch.object(release, 'build', side_effect=self.build))
         self.registry = self.enterContext(patch.object(release, 'registry'))
-        self.enterContext(patch.object(release, 'public_registry'))
+        self.enterContext(patch.object(release, 'verify_registry'))
         self.enterContext(patch.object(release, 'latest'))
         self.context_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'release.json'
         self.enterContext(patch.dict(os.environ, RELEASE_CONTEXT=str(self.context_file), CONTROL_REF='refs/heads/main',
@@ -767,9 +772,9 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(self.api.writes, [('DELETE', '/releases/42')])
         self.assertEqual(self.builder.call_count, 2)
 
-    def test_anonymous_failure_keeps_draft_without_marker_or_latest(self):
-        with patch.object(release, 'public_registry', side_effect=RuntimeError('anonymous denied')):
-            with self.assertRaisesRegex(RuntimeError, 'anonymous denied'):
+    def test_authenticated_registry_failure_keeps_draft_without_marker_or_latest(self):
+        with patch.object(release, 'verify_registry', side_effect=RuntimeError('registry denied')):
+            with self.assertRaisesRegex(RuntimeError, 'registry denied'):
                 self.retry()
         self.assertTrue(self.api.entry['draft'])
         self.assertNotIn(release.COMPLETE, self.api.attachments)

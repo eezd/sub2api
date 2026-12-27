@@ -14,7 +14,7 @@ import tempfile
 import urllib.parse
 import uuid
 
-from delivery_ci import credentials, cleanup_auth, child_env, login, anonymous, newest_main, check_alias, identity
+from delivery_ci import credentials, cleanup_auth, child_env, login, newest_main, check_alias, identity
 from gitea_http import request as http_request
 from release_build import IMAGE, LIMIT, ROOT, build, names, oci_image, run, sha
 
@@ -264,17 +264,14 @@ def registry(authfile, image, directory=None):
         require(leaf is not None and 'sha256:' + digest(leaf) == value, 'Gitea Registry platform manifest not readable')
 
 
-def public_registry(authfile, image, *, arch_tags=False):
+def verify_registry(authfile, image, *, arch_tags=False):
     registry(authfile, image)
-    with anonymous() as empty:
-        registry(empty, image)
-        if arch_tags:
-            for platform in sorted(image['platforms']):
-                arch = platform.split('/')[1]
-                for auth in (authfile, empty):
-                    raw = inspect_registry(auth, image['ref'] + '-' + arch)
-                    require(raw is not None and 'sha256:' + digest(raw) == image['platforms']['linux/' + arch],
-                            'Gitea architecture tag not publicly readable')
+    if arch_tags:
+        for platform, expected in sorted(image['platforms'].items()):
+            arch = platform.removeprefix('linux/')
+            raw = inspect_registry(authfile, image['ref'] + '-' + arch)
+            require(raw is not None and 'sha256:' + digest(raw) == expected,
+                    'Gitea architecture tag missing or incorrect: ' + arch)
 
 
 def latest(api, authfile):
@@ -293,7 +290,7 @@ def latest(api, authfile):
     for version, (release, row, proof) in history.items():
         if version == chosen['version']:
             verify(api, release, row, proof, complete=True)
-    public_registry(authfile, chosen['image'], arch_tags=True)
+    verify_registry(authfile, chosen['image'], arch_tags=True)
     ref = IMAGE + ':latest'
     raw = inspect_registry(authfile, ref)
     check_alias('sha256:' + digest(raw) if raw is not None else None, chosen, records, ancestor,
@@ -302,7 +299,7 @@ def latest(api, authfile):
         subprocess.run(['skopeo', 'copy', '--multi-arch=index-only', '--preserve-digests', '--authfile', authfile,
                         'docker://' + IMAGE + '@' + chosen['image']['digest'], 'docker://' + ref],
                        check=True, env=child_env())
-    public_registry(authfile, dict(chosen['image'], ref=ref))
+    verify_registry(authfile, dict(chosen['image'], ref=ref))
 
 
 def marker(row, build_sha):
@@ -333,7 +330,7 @@ def publish(api, authfile, row, directory, proof):
     for name in sorted(set(proof) - {'image.oci'}):
         api.upload(release, directory / name)
     registry(authfile, metadata['image'], directory)
-    public_registry(authfile, metadata['image'], arch_tags=True)
+    verify_registry(authfile, metadata['image'], arch_tags=True)
     verify(api, release, row, proof, draft=True)
     release = api.repo(f'/releases/{release["id"]}', 'PATCH', {'draft': False})
     tag(api, row)
@@ -647,7 +644,7 @@ def continue_release(api, authfile, branch, commit, run_id):
     if completed:
         release, row, proof = completed[0]
         verify(api, release, row, proof, complete=True)
-        public_registry(authfile, row['image'], arch_tags=row.get('schema') in (5, 6))
+        verify_registry(authfile, row['image'], arch_tags=row.get('schema') in (5, 6))
         if branch == row['source_branch'] == 'main':
             latest(api, authfile)
         return row['version']
@@ -703,8 +700,9 @@ def execute():
     with credentials('release', {WEB + '.git': api.token}) as authfile:
         actor = api.request('/user')
         repo = api.repo()
-        require(actor.get('login') and repo.get('full_name') == REPO and repo.get('private') is False and
-                repo.get('permissions', {}).get('push') is True, 'Release requires write access to the public Gitea primary')
+        # The instance can require sign-in even for repositories marked public.
+        require(actor.get('login') and repo.get('full_name') == REPO and repo.get('archived') is not True and
+                repo.get('permissions', {}).get('push') is True, 'Release requires write access to the Gitea primary')
         api.actor_id = actor['id']
         value = context()
         api.git('fetch', '--no-tags', WEB + '.git', 'refs/heads/' + branch)

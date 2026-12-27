@@ -353,11 +353,22 @@ class SyncCustomVersionTests(SyncFixture):
         target.pages.return_value = [dict(name=name, state='uploaded')
                                      for name in contents if name != 'release-complete.json']
         verify_image, process = MagicMock(return_value=existing), MagicMock()
-        with patch.dict(self.module, auth_file=lambda: str(self.directory / 'auth.json'),
-                        verify_image=verify_image, public_image=MagicMock(), run=process), redirect_stdout(io.StringIO()):
+        auth = str(self.directory / 'auth.json')
+        arch = MagicMock()
+        with patch.dict(self.module, auth_file=lambda: auth,
+                        verify_image=verify_image, verify_arch_tags=arch, run=process), redirect_stdout(io.StringIO()):
             version = self.module['Version'](tag, entry, self.directory, source, target, snapshot,
                                              response if existing else None)
             version.sync(target)
+        source_reads = [c.args for c in verify_image.call_args_list if c.args[0] == image['ref']]
+        self.assertEqual(source_reads, [(image['ref'], image, auth)])
+        if schema in (5, 6):
+            arch.assert_called_once_with(image['ref'], image, auth)
+        else:
+            arch.assert_not_called()
+        self.assertEqual(verify_image.call_args_list[-2].args, (version.target_image, image, auth))
+        self.assertEqual(verify_image.call_args.args[:2], (version.target_image, image))
+        self.assertNotEqual(verify_image.call_args.args[2], auth)
         if existing:
             target.upload.assert_not_called()
             target.json.assert_not_called()  # do not rewrite the published body or status
@@ -437,6 +448,24 @@ class SyncCustomVersionTests(SyncFixture):
 
 
 class SyncWebBoundaryTests(SyncFixture):
+    def test_public_sync_rejects_private_github_or_enabled_actions_before_source_access(self):
+        for private, actions, message in ((True, False, '可见性'), (False, True, 'Actions')):
+            source, target = MagicMock(), MagicMock()
+            target.json.side_effect = [dict(full_name='eezd/sub2api', private=private, archived=False,
+                                            permissions={'push': True}), {'enabled': actions}]
+            with self.subTest(private=private, actions=actions), self.assertRaisesRegex(RuntimeError, message):
+                self.module['sync'](self.directory, source, target)
+            source.json.assert_not_called()
+            self.assertTrue(all('method' not in c.kwargs for c in target.json.call_args_list))
+
+    def test_gitea_auth_failure_never_falls_back_to_anonymous(self):
+        ref = self.module['GITEA_IMAGE'] + ':latest'
+        verify = MagicMock(side_effect=RuntimeError('source denied'))
+        with patch.dict(self.module, verify_image=verify, anonymous=MagicMock(side_effect=AssertionError)), \
+                self.assertRaisesRegex(RuntimeError, 'source denied'):
+            self.module['verify_distribution'](ref, {}, 'auth')
+        verify.assert_called_once_with(ref, {}, 'auth')
+
     def test_ghcr_anonymous_failure_leaves_draft_with_specific_public_instructions(self):
         cls = self.module['Version']
         version = cls.__new__(cls)
@@ -461,7 +490,7 @@ class SyncWebBoundaryTests(SyncFixture):
         self.assertTrue(version.target['draft'])
         target.json.assert_not_called()
 
-    def test_latest_uses_index_only_gitea_all_ghcr_and_both_public_checks(self):
+    def test_latest_uses_authenticated_gitea_and_public_ghcr(self):
         old_raw, new_raw = b'old-index', b'new-index'
         def record(sha, version, raw, branch='main'):
             return dict(source_sha=sha, version=version, source_branch=branch, schema=5,
@@ -473,19 +502,23 @@ class SyncWebBoundaryTests(SyncFixture):
         versions = [MagicMock(metadata=row) for row in (old, new, dev)]
         snapshot = MagicMock(heads={'refs/heads/main': 'b'})
         snapshot.ancestor.side_effect = lambda a, b: a == b or (a, b) == ('a', 'b')
-        process, public = MagicMock(), MagicMock()
+        process, verify = MagicMock(), MagicMock()
         with patch.dict(self.module, auth_file=lambda: 'auth', read_manifest=MagicMock(return_value=old_raw),
-                        run=process, public_image=public):
+                        run=process, verify_image=verify):
             self.module['sync_latest'](versions, snapshot)
         self.assertEqual(process.call_count, 2)
         self.assertIn('--multi-arch=index-only', process.call_args_list[0].args[0])
         self.assertIn('--all', process.call_args_list[1].args[0])
         self.assertTrue(all('--preserve-digests' in call.args[0] for call in process.call_args_list))
-        self.assertEqual(public.call_count, 3)  # source + both destinations; function checks auth+anonymous
+        self.assertEqual([c.args[0] for c in verify.call_args_list], [
+            new['image']['ref'], self.module['GITEA_IMAGE'] + ':latest',
+            'ghcr.io/eezd/sub2api:latest', 'ghcr.io/eezd/sub2api:latest'])
+        self.assertEqual([c.args[2] for c in verify.call_args_list[:3]], ['auth'] * 3)
+        self.assertNotEqual(verify.call_args.args[2], 'auth')
         # Both aliases are inspected before writes; unknown GHCR stops *all* updates.
         process.reset_mock()
         with patch.dict(self.module, auth_file=lambda: 'auth', read_manifest=MagicMock(side_effect=[old_raw, b'unknown']),
-                        run=process, public_image=public):
+                        run=process, verify_image=verify):
             with self.assertRaisesRegex(ValueError, 'Unknown'):
                 self.module['sync_latest'](versions, snapshot)
         process.assert_not_called()
@@ -589,7 +622,7 @@ class SyncWebBoundaryTests(SyncFixture):
         with patch.dict(self.module, delivery_history=lambda: self.bootstrap_history(raw)), \
              patch.dict(self.module, Snapshot=MagicMock(return_value=snapshot), Version=constructor,
                         auth_file=lambda: 'auth', read_manifest=manifests, run=process,
-                        public_image=MagicMock()), redirect_stdout(io.StringIO()):
+                        verify_distribution=MagicMock()), redirect_stdout(io.StringIO()):
             self.module['sync'](self.directory, source, target)
         self.assertEqual(manifests.call_count, 4)
         self.assertEqual(process.call_count, 2)
@@ -655,7 +688,7 @@ class SyncWebBoundaryTests(SyncFixture):
                 with patch.dict(self.module, delivery_history=lambda: self.bootstrap_history(raw)), \
                      patch.dict(self.module, Snapshot=MagicMock(return_value=snapshot), Version=constructor,
                                 USE_LFS='true', auth_file=lambda: 'auth', read_manifest=MagicMock(return_value=raw),
-                                public_image=MagicMock(), run=process), redirect_stdout(io.StringIO()):
+                                verify_distribution=MagicMock(), run=process), redirect_stdout(io.StringIO()):
                     if kind in ('dev', 'old-schema', 'schema4'):
                         self.module['sync'](self.directory, source, target)
                         versions[0].sync.assert_called_once_with(target)

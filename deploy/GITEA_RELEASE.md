@@ -1,13 +1,15 @@
 # Gitea 手动发布与 GitHub 分发
 
-Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制，`dev` 用于开发。新发行仅提供 **Linux amd64 程序包和 Docker 镜像**。普通 push、PR、TAG 不触发发布、部署或同步；GitHub Actions 保持关闭。本轮只交付代码与离线验证，不启动真实发布或 GitHub 同步，不代表可信 main 已安装。
+Gitea 用于内部准备和私有发布，`main` 承载可信发布控制，`dev` 用于开发。GitHub 和 GHCR 用于公开分发。新发行仅提供 **Linux amd64 程序包和 Docker 镜像**。普通 push、PR、TAG 和 Gitea 发布成功都不会触发公开分发。GitHub Actions 保持关闭。
+
+Gitea 站点要求登录。仓库 API 返回的 `private` 字段不能单独说明站点的匿名访问策略。两个流程都使用临时认证读取 Gitea，保持站点、仓库和包的可见性设置不变。Gitea 的访问限制由站点管理，工作流不会主动设置或修改它。
 
 ## 两个独立手动入口
 
 | Gitea Actions 页面 | 输入 | 职责 |
 | --- | --- | --- |
-| [Manual release](../.gitea/workflows/release.yml) | `source_branch` 默认 `main`；`source_sha` 可选完整 40 位 SHA | 检查固定来源，构建 Linux amd64 包和镜像，发布 Gitea Release |
-| [Manual GitHub sync](../.gitea/workflows/sync-github.yml) | 无自定义输入 | 另行获授权后复制已验收原件到 GitHub/GHCR，不重建 |
+| [Manual release](../.gitea/workflows/release.yml) | `source_branch` 默认 `main`；`source_sha` 可选完整 40 位 SHA | 检查固定来源，构建 Linux amd64 包和镜像，认证验收后仅在 Gitea 发布 |
+| [Manual GitHub sync](../.gitea/workflows/sync-github.yml) | 无自定义输入 | 操作者准备好公开时单独启动，将已验收原件复制到 GitHub/GHCR，不重建 |
 
 工作流位于 `.gitea/workflows/`，使用 `gitea.*` 上下文，控制代码 checkout 到本次完整 `gitea.sha`，仅允许可信 `main` 启动。来源分支不能替换控制脚本。两个入口共用静态 `sub2api-delivery` concurrency group，`cancel-in-progress: false`；不新增 CLI、嵌套 dispatch、自动提升或串联同步。
 
@@ -73,9 +75,9 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 
 ## 发布顺序与 latest
 
-先构建/校验包、校验 OCI 和原生 smoke，才创建草稿与上传。先 amd64 子标签、后 index-only 版本标签；认证核对后用**独立空 authfile、临时 HOME/XDG**匿名核对顶层索引与子清单原始摘要。可见性字段、OCI label、附件非空和认证读取不等于匿名成功。
+先构建并校验程序包和 OCI，再完成原生冒烟检查，随后创建草稿与上传。先上传 amd64 子标签，再以 index-only 方式发布版本索引。使用本次任务的 Gitea 凭据回读版本索引、平台列表、各子清单和架构标签，逐项核验摘要。复用旧版本与维护 `latest` 也使用认证读取。Gitea 不要求匿名下载。
 
-匿名成功才转正式，随后再次核对原件，最后写入并回读完成 marker（绑定原始 build 字节哈希）。匿名失败保留草稿，不写 marker、不推进 latest。marker 损坏不能降级为 unfinished。
+镜像与草稿附件通过核验才转正式，再次核对原件，最后写入并回读完成标记，绑定原始 `build.json` 字节哈希。转正式前认证失败或摘要不符时保留草稿，不写完成标记，不推进 `latest`。损坏的完成标记不能降级为 unfinished。
 
 完成读回后，只有 main 请求且实际发布/复用记录来自 main，才能按所有已验收 main 的源码祖先维护 latest。dev、历史回退、分叉或未知别名停止；新 Gitea 默认不采用旧摘要特例。Gitea latest index-only 复用已核对的子清单，不建 latest Git TAG，不恢复主/次版本滚动别名。GitHub/GHCR latest 仅由独立同步维护。
 
@@ -87,7 +89,11 @@ Gitea 是本轮适配的主仓库，受保护的 `main` 承载可信发布控制
 
 网页/API 超时先按请求 UUID、run/attempt、source/control SHA 核对唯一任务，不额外 dispatch、自动重跑或批量删除。发布不授权生产部署或迁移；二进制回滚不撤销 SQL。
 
-## 独立 GitHub 同步（本轮不执行）
+## 准备好公开后单独同步 GitHub
+
+在 Gitea Actions 选择 `Manual GitHub sync`，从 `main` 启动。该操作会公开执行时的 `main` 及其可达历史、范围内的标签和符合条件的全部已验收版本。没有单版本选择器。手动启动前确认 `main` 上的内容都可以公开，包括最近一个发行版之后的提交。如仍在准备，请暂缓同步。
+
+同步时 Gitea 的原件、版本镜像、架构标签和 `latest` 使用认证读取。GitHub 目标仓库必须公开。GHCR 版本及 `latest` 都必须通过认证和独立空 authfile、临时 HOME/XDG 下的匿名读取，验证索引与子清单摘要。版本镜像无法公开读取时，新建的 GitHub Release 保持草稿。
 
 `scripts/sync-github.py` 保持仅标准库、自包含脚本，`runpy.run_path()` 读取 `USE_LFS` 无需 PYTHONPATH；安全边界与发布 helper 同步回归。另行授权启动无输入入口，范围仅获准 main 及可达的已验收正式 TAG/Release/镜像，不公开 dev、不更新 production、不强推、不改写旧分发。
 

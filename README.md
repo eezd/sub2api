@@ -94,7 +94,7 @@ AI 运维默认只读、生产控制默认关闭；诊断服务、部署开关�
 - **Mihomo 出口管理**：维护订阅、动态代理、节点状态和账号业务出口；支持从订阅节点或动态代理单条、批量添加为静态代理，再给账号分别选择固定节点。[操作说明](docs/mihomo-static-node-proxies.md)
 - **Excel / Basispoints**：维护模型级 BPS 路由、内嵌图片 HTTPS 中转、磁盘和并发保护、结构化输出校验，以及工具历史和 transport 恢复。路由遵循账号与模型配置；不支持的托管工具可按策略回退原生 Codex，或保持 BPS 并省略工具，具体边界见 [BPS 配置说明](docs/excel-bps.md)。
 - **上游修复维护**：持续跟踪上游 Codex、Responses、工具调用、密文恢复和限流修复；先确认与本 fork 的行为差异，再按提交级别移植并补充回归测试。
-- **独立发布与升级**：新 Gitea 手动发行仅提供 Linux amd64 程序包与 Docker 镜像，版本沿用上游正式版加 `-custom.N`，两个独立手动入口、schema6 契约和验收边界见 [发布指南](deploy/GITEA_RELEASE.md)。GitHub 保留[历史公开发行](https://github.com/eezd/sub2api/releases)及 `ghcr.io/eezd/sub2api` 来源，GitHub Actions 保持关闭；新版本同步需另行授权，本轮不执行。新产物不自动替代既有安装器/升级器/reauth。Release 成功不代表生产服务已经部署，线上状态需要单独验证。
+- **独立发布与升级**　Gitea 通过 `Manual release` 私有发布 Linux amd64 程序包与 Docker 镜像，版本沿用上游正式版加 `-custom.N`。准备好公开时，由操作者单独启动 `Manual GitHub sync`，将 `main`、范围内的标签和已验收原件分发到 [GitHub Releases](https://github.com/eezd/sub2api/releases) 及 `ghcr.io/eezd/sub2api`。GitHub Actions 保持关闭。两个入口与验收范围见[发布指南](deploy/GITEA_RELEASE.md)。发布不触发生产部署，也不自动替换既有安装器、升级器或 reauth。
 
 已有代理任务报 `unsupported_encrypted_agent_message` 或 `encrypted_agent_recovery_*` 时，先保留任务及工具结果，按[加密代理任务续接与恢复边界](docs/openai-agent-continuation.md)核对实际通道和恢复条件。
 

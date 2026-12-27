@@ -146,12 +146,12 @@ class RegistryBoundaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(release, 'inspect_registry', side_effect=self.inspect), \
              patch.object(release.subprocess, 'run', side_effect=copy):
             release.registry('synthetic-auth', self.image, Path(directory))
-            release.public_registry('synthetic-auth', self.image, arch_tags=True)
+            release.verify_registry('synthetic-auth', self.image, arch_tags=True)
         self.assertEqual([args[-1] for args in writes], ['docker://'+self.ref+suffix for suffix in ('-amd64', '-arm64', '')])
         self.assertTrue(all('--preserve-digests' in args and '--all' not in args for args in writes))
         self.assertIn('--multi-arch=index-only', writes[-1])
 
-    def test_schema6_publishes_only_amd64_then_index_and_anonymously_reads_both(self):
+    def test_schema6_publishes_only_amd64_then_index_and_authenticates_all_reads(self):
         self.leaves.pop('arm64')
         self.platforms.pop('linux/arm64')
         self.top = json.dumps({'manifests': [{'platform': {'os': 'linux', 'architecture': 'amd64'},
@@ -162,10 +162,14 @@ class RegistryBoundaryTests(unittest.TestCase):
             writes.append(args)
             target = args[-1].removeprefix('docker://')
             self.data[target] = self.top if target == self.ref else self.leaves['amd64']
-        with tempfile.TemporaryDirectory() as directory, patch.object(release, 'inspect_registry', side_effect=self.inspect), \
+        with tempfile.TemporaryDirectory() as directory, patch.object(release, 'inspect_registry', side_effect=self.inspect) as inspect, \
              patch.object(release.subprocess, 'run', side_effect=copy):
             release.registry('auth', self.image, Path(directory))
-            release.public_registry('auth', self.image, arch_tags=True)
+            inspect.reset_mock()
+            release.verify_registry('auth', self.image, arch_tags=True)
+        self.assertEqual([c.args for c in inspect.call_args_list], [
+            ('auth', self.ref), ('auth', release.IMAGE + '@' + self.platforms['linux/amd64']),
+            ('auth', self.ref + '-amd64')])
         self.assertEqual([args[-1] for args in writes], ['docker://' + self.ref + '-amd64', 'docker://' + self.ref])
         self.assertIn('--multi-arch=index-only', writes[-1])
         self.assertFalse(any('arm64' in arg for args in writes for arg in args))
@@ -177,15 +181,14 @@ class RegistryBoundaryTests(unittest.TestCase):
                 ValueError, 'platform manifest not readable'):
             release.registry('auth', self.image)
 
-    def test_authenticated_success_anonymous_denied_rejected(self):
+    def test_private_registry_rejects_missing_or_conflicting_arch_tags(self):
         self.data[self.ref] = self.top
-        def inspect(auth, ref):
-            if auth != 'auth':
-                raise RuntimeError('anonymous denied')
-            return self.inspect(auth, ref)
-        with patch.object(release, 'inspect_registry', side_effect=inspect), self.assertRaisesRegex(
-                RuntimeError, 'anonymous denied'):
-            release.public_registry('auth', self.image)
+        self.data[self.ref + '-amd64'] = self.leaves['amd64']
+        for raw in (None, b'wrong arm64'):
+            self.data[self.ref + '-arm64'] = raw
+            with self.subTest(raw=raw), patch.object(release, 'inspect_registry', side_effect=self.inspect), \
+                    self.assertRaisesRegex(ValueError, 'architecture tag missing or incorrect: arm64'):
+                release.verify_registry('auth', self.image, arch_tags=True)
 
 
 class LatestBoundaryTests(unittest.TestCase):
@@ -230,11 +233,11 @@ class LatestBoundaryTests(unittest.TestCase):
         api = MagicMock()
         with patch.object(release, 'release_history', return_value=({'historical': (None, row, {})}, set())), \
              patch.object(release, 'git', return_value='head'), patch.object(release.subprocess, 'run',
-             return_value=MagicMock(returncode=0)) as process, patch.object(release, 'public_registry') as public:
+             return_value=MagicMock(returncode=0)) as process, patch.object(release, 'verify_registry') as verify:
             release.latest(api, 'auth')
         self.assertTrue(process.called)
         self.assertTrue(all(call.args[0][0] == 'git' for call in process.call_args_list))
-        public.assert_not_called()
+        verify.assert_not_called()
 
 
 class LegacyAliasBootstrapTests(unittest.TestCase):
@@ -302,14 +305,14 @@ class LegacyAliasBootstrapTests(unittest.TestCase):
              patch.object(release, 'release_history', return_value=({row['version']: (api, row, {})}, set())), \
              patch.object(release, 'git', return_value=row['source_sha']), \
              patch.object(release, 'verify', side_effect=lambda *a, **kw: events.append('proof')), \
-             patch.object(release, 'public_registry', side_effect=lambda *a, **kw: events.append('public')), \
+             patch.object(release, 'verify_registry', side_effect=lambda *a, **kw: events.append('registry')), \
              patch.object(release, 'inspect_registry', return_value=raw), \
              patch.object(release.subprocess, 'run', side_effect=lambda args, **kw:
                           events.append('copy' if args[0] == 'skopeo' else 'ancestor') or MagicMock(returncode=0)):
             release.latest(api, 'auth')
         self.assertIn('copy', events)
         self.assertLess(events.index('proof'), events.index('copy'))
-        self.assertLess(events.index('public'), events.index('copy'))
+        self.assertLess(events.index('registry'), events.index('copy'))
 
 
 if __name__ == '__main__':

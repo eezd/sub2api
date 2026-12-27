@@ -594,19 +594,20 @@ def verify_arch_tags(ref, image, authfile):
                 'Gitea architecture tag conflict: ' + arch)
 
 
-def public_image(ref, image, authfile, *, arch_tags=False):
-    if arch_tags:
-        verify_arch_tags(ref, image, authfile)
+def verify_distribution(ref, image, authfile, *, arch_tags=False):
+    # Gitea is the authenticated staging registry. Only GHCR is distributed publicly.
+    source = ref.startswith(GITEA_IMAGE + ':')
+    require(source or ref.startswith(f'ghcr.io/{GITHUB_OWNER}/{GITHUB_REPO}:'), 'Unexpected distribution repository')
     verify_image(ref, image, authfile)
+    if source:
+        if arch_tags:
+            verify_arch_tags(ref, image, authfile)
+        return
     try:
         with anonymous() as empty:
             verify_image(ref, image, empty)
-            if arch_tags:
-                verify_arch_tags(ref, image, empty)
     except RuntimeError as error:
-        if ref.startswith('ghcr.io/'):
-            raise RuntimeError('GHCR package is not publicly readable. Open https://github.com/users/eezd/packages/container/sub2api/settings and set Package visibility to Public; rerun to fill gaps without rebuilding') from error
-        raise
+        raise RuntimeError('GHCR package is not publicly readable. Open https://github.com/users/eezd/packages/container/sub2api/settings and set Package visibility to Public; rerun to fill gaps without rebuilding') from error
 
 
 def verify_archives(source, target, snapshot, dest_refs, releases, target_releases):
@@ -725,7 +726,7 @@ class Version:
         self.authfile = auth_file()
         self.source_image = GITEA_IMAGE + '@' + self.image['digest']
         self.target_image = f'ghcr.io/{GITHUB_OWNER.lower()}/{GITHUB_REPO.lower()}:{tag}'
-        public_image(self.image['ref'], self.image, self.authfile, arch_tags=build.get('schema') in (5, 6))
+        verify_distribution(self.image['ref'], self.image, self.authfile, arch_tags=build.get('schema') in (5, 6))
         self.image_exists = verify_image(self.target_image, self.image, self.authfile, allow_missing=True)
         self.missing = set(self.hashes)
         if self.target is not None:
@@ -772,7 +773,7 @@ class Version:
                  'docker://' + self.source_image, 'docker://' + self.target_image], '复制 GHCR 镜像')
             verify_image(self.target_image, self.image, self.authfile)
             print(f'{self.tag}：已验证 GHCR 镜像索引及平台摘要', flush=True)
-        public_image(self.target_image, self.image, self.authfile)
+        verify_distribution(self.target_image, self.image, self.authfile)
         if release['draft']:
             published = target.json(self.target_path, '发布 GitHub 草稿', method='PATCH',
                                     payload={'draft': False, 'make_latest': 'false'})
@@ -806,13 +807,13 @@ def sync_latest(versions, snapshot, completion_records=None):
         return
     chosen, destinations = checked
     auth = auth_file()
-    public_image(chosen['image']['ref'], chosen['image'], auth)
+    verify_distribution(chosen['image']['ref'], chosen['image'], auth)
     for ref, raw in destinations:
         if raw is None or 'sha256:' + hashlib.sha256(raw).hexdigest() != chosen['image']['digest']:
             run(['skopeo', 'copy', '--multi-arch=index-only' if ref.startswith(GITEA_IMAGE) else '--all',
                  '--preserve-digests', '--authfile', auth,
                  'docker://' + GITEA_IMAGE + '@' + chosen['image']['digest'], 'docker://' + ref], '补齐 main latest')
-        public_image(ref, chosen['image'], auth)
+        verify_distribution(ref, chosen['image'], auth)
 
 
 def sync(directory, source, target, project=None):
