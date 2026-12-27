@@ -2156,10 +2156,17 @@
         </div>
         <OpenAIProxySettings v-if="openaiProxySupported"
           v-model:mode="openaiProxyMode" v-model:single-proxy-id="form.proxy_id" v-model:proxy-ids="openaiProxyIds"
-          :proxies="proxies" :loading="proxiesLoading" :load-error="proxiesLoadError" :current-account-id="editingAccount.id"
+          :proxies="proxyOptions" :native-ipv6="nativeIpv6" :loading="proxiesLoading" :load-error="proxiesLoadError" :current-account-id="editingAccount.id"
           :user-id="authStore.user?.id" @retry="emit('retry-proxies')" />
-        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxies" />
+        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxyOptions" :native-ipv6="nativeIpv6" />
       </div>
+
+      <UpstreamRoutesEditor
+        v-if="supportsUpstreamRoutes(editingAccount.platform, editingAccount.type)"
+        v-model="upstreamRoutes"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        :user-id="authStore.user?.id"
+      />
 
       <UpstreamRequestIdHeaderField
         v-model="upstreamRequestIdHeader"
@@ -3357,6 +3364,9 @@
 
       <CodexVideoReadSettings
         v-if="showVideoSettings"
+        :key="editingAccount?.id"
+        :account="editingAccount"
+        :connection-changed="platformChanged || !!editApiKey.trim() || billingBaseUrl !== savedBillingBaseUrl || form.proxy_id !== editingAccount?.proxy_id"
         :user-id="authStore.user?.id"
         :api-key="editingAccount?.type === 'apikey'"
         v-model:mode="videoMode"
@@ -4020,7 +4030,7 @@
         <button
           type="submit"
           form="edit-account-form"
-          :disabled="submitting"
+          :disabled="submitting || nativeIpv6?.allocating"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -4125,9 +4135,11 @@ import AccountUpstreamChannelBinding from './AccountUpstreamChannelBinding.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import CodexVideoReadSettings from '@/components/account/CodexVideoReadSettings.vue'
-import { type VideoReadMode, accountVideoReadMode, isVideoOAuthIdentity, writeVideoReadMode } from '@/utils/codexVideoRead'
+import { type VideoAudioMode, videoAudioSetting, videoAudioMode, type VideoReadMode, accountVideoReadMode, isVideoOAuthIdentity, writeVideoReadMode } from '@/utils/codexVideoRead'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
+import UpstreamRoutesEditor from '@/components/account/UpstreamRoutesEditor.vue'
+import { UPSTREAM_ROUTES_EXTRA_KEY, buildUpstreamRoutes, findUpstreamRouteProblem, readUpstreamRoutes, supportsUpstreamRoutes, type UpstreamRouteRow } from '@/utils/upstreamRoutes'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import AccountAntiDistillationSettings from '@/components/account/AccountAntiDistillationSettings.vue'
@@ -4137,6 +4149,9 @@ import AccountRpmSettings from '@/components/account/AccountRpmSettings.vue'
 import { applyAccountRPMSettings } from '@/components/account/accountRpm'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import { useAccountProxies } from '@/composables/useAccountProxies'
+import { useCustomApiOptions } from '@/composables/useCustomApiOptions'
+import { normalizeCapabilities, readCapabilities } from '@/utils/openaiCapabilities'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
@@ -4278,6 +4293,7 @@ const { t } = useI18n()
 const siwcEnabled = ref(false)
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const { proxyOptions, nativeIpv6 } = useAccountProxies(props)
 const gatewayKind = ref<'sub2api' | 'new_api'>('sub2api')
 const globalBpsEnabled = computed(() => appStore.cachedPublicSettings?.excel_bps_enabled !== false)
 const globalPrismEnabled = computed(() => appStore.cachedPublicSettings?.prism_browser_enabled === true)
@@ -4942,6 +4958,7 @@ const upstreamBillingRateSyncEnabled = ref(false)
 const isNewAPIUpstream = computed(() => editingAccount.value?.extra?.upstream_billing_provider === 'new_api')
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
+const upstreamRoutes = ref<UpstreamRouteRow[]>([])
 const upstreamRequestIdHeader = ref('')
 const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
@@ -5079,7 +5096,7 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 const videoMode = ref<VideoReadMode>('inherit')
-const videoAudio = ref(false)
+const videoAudio = ref<VideoAudioMode>('frames')
 const showVideoSettings = computed(() => !!editingAccount.value && (
   (editingAccount.value.platform === 'openai' && editingAccount.value.type === 'apikey' && editingAccount.value.parent_account_id == null) ||
   (isVideoOAuthIdentity(editingAccount.value) && !openaiPassthroughEnabled.value && !siwcEnabled.value && !prismBrowserEnabled.value && !excelBPSEnabled.value)
@@ -5260,41 +5277,19 @@ const openAITextEndpointCapabilityLabel = computed(() => {
   }
   return t('admin.accounts.openai.capabilityTextAuto')
 })
+const customApis = useCustomApiOptions(computed(() => props.show && editingAccount.value?.platform === 'openai' && editingAccount.value?.type === 'apikey'))
 const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapability; label: string }[]>(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  { value: 'videos', label: 'OpenAI Videos' }
+  { value: 'videos', label: 'OpenAI Videos' },
+  ...customApis.withChosen(openAIEndpointCapabilities.value)
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
 )
 
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance', 'videos']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
-
-const readOpenAIEndpointCapabilities = (credentials?: Record<string, unknown>): OpenAIEndpointCapability[] => {
-  const raw = credentials?.openai_capabilities
-  if (Array.isArray(raw)) {
-    return normalizeOpenAIEndpointCapabilities(
-      raw.filter((value): value is OpenAIEndpointCapability =>
-        value === 'chat_completions' || value === 'embeddings' || value === 'seedance' || value === 'videos'
-      )
-    )
-  }
-  if (raw !== null && typeof raw === 'object') {
-    const capabilityMap = raw as Record<string, unknown>
-    return normalizeOpenAIEndpointCapabilities(
-      openAIEndpointCapabilityOptions.value
-        .map((option) => option.value)
-        .filter((value) => capabilityMap[value] === true)
-    )
-  }
-  return ['chat_completions', 'embeddings']
-}
+const readOpenAIEndpointCapabilities = (credentials?: Record<string, unknown>) => readCapabilities(credentials?.openai_capabilities)
 
 const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, event?: Event) => {
   if (openAIEndpointCapabilities.value.includes(capability)) {
@@ -5311,14 +5306,14 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
     }
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
+  openAIEndpointCapabilities.value = normalizeCapabilities([
     ...openAIEndpointCapabilities.value,
     capability
   ])
 }
 
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
-  const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
+  const capabilities = normalizeCapabilities(openAIEndpointCapabilities.value)
   if (capabilities.length === 2 && capabilities.includes('chat_completions') && capabilities.includes('embeddings')) {
     delete credentials.openai_capabilities
     return
@@ -5658,6 +5653,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+	upstreamRoutes.value = readUpstreamRoutes(extra)
 	openAIImagesUrlToB64JsonEnabled.value = extra?.images_url_to_b64_json === true
 	autoPause5hThreshold.value = typeof extra?.auto_pause_5h_threshold === 'number' ? extra.auto_pause_5h_threshold * 100 : null
 	autoPause7dThreshold.value = typeof extra?.auto_pause_7d_threshold === 'number' ? extra.auto_pause_7d_threshold * 100 : null
@@ -5720,8 +5716,9 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
   videoMode.value = accountVideoReadMode(extra)
+  if (videoMode.value === 'auto' && editingAccount.value?.type !== 'apikey') videoMode.value = 'inherit'
   if (editingAccount.value?.type === 'apikey' && videoMode.value === 'inherit') videoMode.value = 'disabled'
-  videoAudio.value = extra?.codex_video_read_audio === true
+  videoAudio.value = videoAudioMode(extra?.codex_video_read_audio)
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
@@ -6917,6 +6914,7 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (nativeIpv6.value?.allocating) return
   if (poolModeEnabled.value && !validPoolErrorGuard(poolErrorGuard.value)) {
     appStore.showError(t('admin.accounts.poolErrorGuard.invalid'))
     return
@@ -7869,7 +7867,9 @@ const handleSubmit = async () => {
       if (showVideoSettings.value) {
         if (editingAccount.value?.type === 'apikey' && videoMode.value === 'disabled') writeVideoReadMode(newExtra, 'inherit')
         else writeVideoReadMode(newExtra, videoMode.value)
-        if (videoAudio.value || 'codex_video_read_audio' in newExtra) newExtra.codex_video_read_audio = videoAudio.value
+        if (videoAudio.value !== 'frames' || 'codex_video_read_audio' in newExtra) {
+          newExtra.codex_video_read_audio = videoAudioSetting(videoAudio.value)
+        }
       }
       // 指纹收敛模式：默认 off（不写入）；device/session/full 是显式 opt-in，
       // 必须落键，否则管理员的选择会被后端当作"未设置"而回落到 off（#5610）。
@@ -7964,6 +7964,20 @@ const handleSubmit = async () => {
         delete newExtra.upstream_request_id_header
       }
       updatePayload.extra = newExtra
+    }
+
+    if (supportsUpstreamRoutes(editingAccount.value.platform, editingAccount.value.type)) {
+      const nextRoutes = buildUpstreamRoutes(upstreamRoutes.value)
+      if (JSON.stringify(nextRoutes) !== JSON.stringify(buildUpstreamRoutes(readUpstreamRoutes(editingAccount.value.extra)))) {
+        if (findUpstreamRouteProblem(upstreamRoutes.value)) {
+          appStore.showError(t('admin.accounts.upstreamRoutes.fixProblems'))
+          return
+        }
+        const newExtra = { ...((updatePayload.extra as Record<string, unknown>) || (editingAccount.value.extra as Record<string, unknown>) || {}) }
+        if (nextRoutes.length) newExtra[UPSTREAM_ROUTES_EXTRA_KEY] = nextRoutes
+        else delete newExtra[UPSTREAM_ROUTES_EXTRA_KEY]
+        updatePayload.extra = newExtra
+      }
     }
 
     if (!isValidAccountCostMultiplier(costMultiplier.value)) {

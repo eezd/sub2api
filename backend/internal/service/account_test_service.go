@@ -164,6 +164,7 @@ type AccountTestService struct {
 	bpsProbeMu                sync.Mutex
 	bpsProbeAccounts          map[int64]struct{}
 	stateProbeAccounts        sync.Map
+	videoReadProbes           sync.Map
 	modelTraceAccounts        sync.Map
 	cialloAccounts            sync.Map
 	agentIdentityTaskMu       sync.Mutex
@@ -476,7 +477,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if boundURL, required, err := requiredOAuthMaintenanceProxy(ctx, account, s.accountRepo); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	} else if required {
-		if !IsInitialStaticProxy(account.Proxy, time.Now()) || account.Proxy.URL() != boundURL {
+		if (!account.Proxy.IsNativeIPv6() && !IsInitialStaticProxy(account.Proxy, time.Now())) || account.Proxy.URL() != boundURL {
 			return s.sendErrorAndEnd(c, ErrOAuthInitialProxyUnavailable.Error())
 		}
 	}
@@ -548,6 +549,11 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return nil
 	}
 
+	if normalizeAccountTestMode(mode) == AccountTestModeDefault {
+		if view, model, inbound := accountForTest(ctx, account, modelID); view != nil {
+			return s.testRoutedAccountConnection(c, view, model, inbound, prompt)
+		}
+	}
 	if account.UsesGeminiUpstreamBridge() {
 		if err := ValidateGeminiUpstreamProtocol(account.Platform, account.Type, account.Credentials); err != nil {
 			return s.sendErrorAndEnd(c, err.Error())
@@ -1081,6 +1087,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
 	recordQualityBatchRoute(c, account, modelID, "openai:account")
 	ctx := c.Request.Context()
+	if s.openaiGatewayService != nil {
+		ctx = s.openaiGatewayService.withRequestTimezoneEgress(ctx, account)
+	}
 	mode = normalizeAccountTestMode(mode)
 	if account.IsExcelOAuth() {
 		model := strings.TrimSpace(modelID)
@@ -1244,6 +1253,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 	applyModelTracePayload(ctx, payload)
 	payloadBytes, _ := json.Marshal(payload)
+	if s.openaiGatewayService != nil {
+		payloadBytes = s.openaiGatewayService.normalizeRequestTimezone(ctx, account, payloadBytes, "http")
+	}
 
 	// Send test_start event once. A task-invalid Agent Identity response may
 	// restart this probe after registering a replacement task.
@@ -1297,6 +1309,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	applyOpenAIAPIKeyIdentityHeaders(req.Header, credentialAccount, credentialAccount.GetOpenAIUserAgent())
 	credentialAccount.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	if s.openaiGatewayService != nil {
+		s.openaiGatewayService.requestTimezoneHeaders(ctx, account, c.Request.Header, req.Header)
+	}
 
 	// Get proxy URL
 	proxyURL := ""

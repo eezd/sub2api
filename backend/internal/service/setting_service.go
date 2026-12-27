@@ -134,6 +134,7 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 // SettingService 系统设置服务
 type SettingService struct {
 	groupQualityPolicyCache            groupQualityPolicyCache
+	groupFailoverPolicyCache           groupFailoverPolicyCache
 	scopedAdminKeyRepo                 ScopedAdminKeyRepository
 	IPRisk                             *iprisk.Manager     // Initialized before requests start.
 	Serverless                         *serverless.Manager // Initialized before requests start.
@@ -157,6 +158,7 @@ type SettingService struct {
 	openAICodexVersionCache            atomic.Value // *cachedOpenAICodexClientVersion
 	openAICodexVersionSF               singleflight.Group
 	openAICodexTicketEnabledCache      atomic.Value // *cachedOpenAICodexTicketEnabled
+	effortFallbackSettings             atomic.Pointer[effortFallbackSettings]
 	openAIRequestTimezoneEnabledCache  atomic.Value // *cachedOpenAIRequestTimezoneEnabled
 	openAIRequestTimezoneAutoCache     atomic.Value // *cachedOpenAIRequestTimezoneAuto
 	openAIRequestTimezoneEnabledSF     singleflight.Group
@@ -202,6 +204,10 @@ type SettingService struct {
 	openAIResponseHeaderTimeoutSF    singleflight.Group
 	openAIResponseHeaderTimeoutMu    sync.Mutex
 	openAIResponseHeaderTimeoutGen   uint64 // guarded by Mu; successful saves supersede in-flight reads
+	requestFailoverCache             requestFailoverSettingsCache
+	openAIWebSocketIngressCache      atomic.Pointer[cachedOpenAIWebSocketIngressMode]
+	openAIWebSocketIngressSF         singleflight.Group
+	openAIWebSocketIngressMu         sync.Mutex
 
 	channelMonitorRuntimeListenersMu sync.Mutex
 	channelMonitorRuntimeListeners   []func()

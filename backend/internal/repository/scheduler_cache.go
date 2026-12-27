@@ -1725,7 +1725,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		metadata.ProxyID = account.ProxyID
 		if account.Proxy != nil {
 			proxy := *account.Proxy
@@ -1908,6 +1908,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		service.AccountExtraUpstreamRoutes,
 		"openai_azure_response_headers",
 		"openai_responses_supported",
 		"deepseek_tools_supported", "deepseek_tools_mode",

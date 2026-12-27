@@ -22941,6 +22941,9 @@ type GroupMutation struct {
 	i18n                                    *domain.GroupI18n
 	rate_multiplier                         *float64
 	addrate_multiplier                      *float64
+	subsite_distributable                   *bool
+	subsite_min_rate_multiplier             *float64
+	addsubsite_min_rate_multiplier          *float64
 	peak_rate_enabled                       *bool
 	peak_start                              *string
 	peak_end                                *string
@@ -22962,6 +22965,8 @@ type GroupMutation struct {
 	allow_image_generation                  *bool
 	allow_batch_image_generation            *bool
 	image_count_billing                     *bool
+	api_formats                             *[]string
+	appendapi_formats                       []string
 	image_rate_independent                  *bool
 	image_rate_multiplier                   *float64
 	addimage_rate_multiplier                *float64
@@ -23458,6 +23463,112 @@ func (m *GroupMutation) AddedRateMultiplier() (r float64, exists bool) {
 func (m *GroupMutation) ResetRateMultiplier() {
 	m.rate_multiplier = nil
 	m.addrate_multiplier = nil
+}
+
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (m *GroupMutation) SetSubsiteDistributable(b bool) {
+	m.subsite_distributable = &b
+}
+
+// SubsiteDistributable returns the value of the "subsite_distributable" field in the mutation.
+func (m *GroupMutation) SubsiteDistributable() (r bool, exists bool) {
+	v := m.subsite_distributable
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteDistributable returns the old "subsite_distributable" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSubsiteDistributable(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteDistributable is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteDistributable requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteDistributable: %w", err)
+	}
+	return oldValue.SubsiteDistributable, nil
+}
+
+// ResetSubsiteDistributable resets all changes to the "subsite_distributable" field.
+func (m *GroupMutation) ResetSubsiteDistributable() {
+	m.subsite_distributable = nil
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (m *GroupMutation) SetSubsiteMinRateMultiplier(f float64) {
+	m.subsite_min_rate_multiplier = &f
+	m.addsubsite_min_rate_multiplier = nil
+}
+
+// SubsiteMinRateMultiplier returns the value of the "subsite_min_rate_multiplier" field in the mutation.
+func (m *GroupMutation) SubsiteMinRateMultiplier() (r float64, exists bool) {
+	v := m.subsite_min_rate_multiplier
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSubsiteMinRateMultiplier returns the old "subsite_min_rate_multiplier" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldSubsiteMinRateMultiplier(ctx context.Context) (v *float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSubsiteMinRateMultiplier is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSubsiteMinRateMultiplier requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSubsiteMinRateMultiplier: %w", err)
+	}
+	return oldValue.SubsiteMinRateMultiplier, nil
+}
+
+// AddSubsiteMinRateMultiplier adds f to the "subsite_min_rate_multiplier" field.
+func (m *GroupMutation) AddSubsiteMinRateMultiplier(f float64) {
+	if m.addsubsite_min_rate_multiplier != nil {
+		*m.addsubsite_min_rate_multiplier += f
+	} else {
+		m.addsubsite_min_rate_multiplier = &f
+	}
+}
+
+// AddedSubsiteMinRateMultiplier returns the value that was added to the "subsite_min_rate_multiplier" field in this mutation.
+func (m *GroupMutation) AddedSubsiteMinRateMultiplier() (r float64, exists bool) {
+	v := m.addsubsite_min_rate_multiplier
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (m *GroupMutation) ClearSubsiteMinRateMultiplier() {
+	m.subsite_min_rate_multiplier = nil
+	m.addsubsite_min_rate_multiplier = nil
+	m.clearedFields[group.FieldSubsiteMinRateMultiplier] = struct{}{}
+}
+
+// SubsiteMinRateMultiplierCleared returns if the "subsite_min_rate_multiplier" field was cleared in this mutation.
+func (m *GroupMutation) SubsiteMinRateMultiplierCleared() bool {
+	_, ok := m.clearedFields[group.FieldSubsiteMinRateMultiplier]
+	return ok
+}
+
+// ResetSubsiteMinRateMultiplier resets all changes to the "subsite_min_rate_multiplier" field.
+func (m *GroupMutation) ResetSubsiteMinRateMultiplier() {
+	m.subsite_min_rate_multiplier = nil
+	m.addsubsite_min_rate_multiplier = nil
+	delete(m.clearedFields, group.FieldSubsiteMinRateMultiplier)
 }
 
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
@@ -24189,6 +24300,57 @@ func (m *GroupMutation) OldImageCountBilling(ctx context.Context) (v bool, err e
 // ResetImageCountBilling resets all changes to the "image_count_billing" field.
 func (m *GroupMutation) ResetImageCountBilling() {
 	m.image_count_billing = nil
+}
+
+// SetAPIFormats sets the "api_formats" field.
+func (m *GroupMutation) SetAPIFormats(s []string) {
+	m.api_formats = &s
+	m.appendapi_formats = nil
+}
+
+// APIFormats returns the value of the "api_formats" field in the mutation.
+func (m *GroupMutation) APIFormats() (r []string, exists bool) {
+	v := m.api_formats
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAPIFormats returns the old "api_formats" field's value of the Group entity.
+// If the Group object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *GroupMutation) OldAPIFormats(ctx context.Context) (v []string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAPIFormats is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAPIFormats requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAPIFormats: %w", err)
+	}
+	return oldValue.APIFormats, nil
+}
+
+// AppendAPIFormats adds s to the "api_formats" field.
+func (m *GroupMutation) AppendAPIFormats(s []string) {
+	m.appendapi_formats = append(m.appendapi_formats, s...)
+}
+
+// AppendedAPIFormats returns the list of values that were appended to the "api_formats" field in this mutation.
+func (m *GroupMutation) AppendedAPIFormats() ([]string, bool) {
+	if len(m.appendapi_formats) == 0 {
+		return nil, false
+	}
+	return m.appendapi_formats, true
+}
+
+// ResetAPIFormats resets all changes to the "api_formats" field.
+func (m *GroupMutation) ResetAPIFormats() {
+	m.api_formats = nil
+	m.appendapi_formats = nil
 }
 
 // SetImageRateIndependent sets the "image_rate_independent" field.
@@ -27178,7 +27340,7 @@ func (m *GroupMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *GroupMutation) Fields() []string {
-	fields := make([]string, 0, 76)
+	fields := make([]string, 0, 79)
 	if m.created_at != nil {
 		fields = append(fields, group.FieldCreatedAt)
 	}
@@ -27199,6 +27361,12 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.rate_multiplier != nil {
 		fields = append(fields, group.FieldRateMultiplier)
+	}
+	if m.subsite_distributable != nil {
+		fields = append(fields, group.FieldSubsiteDistributable)
+	}
+	if m.subsite_min_rate_multiplier != nil {
+		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
 	}
 	if m.peak_rate_enabled != nil {
 		fields = append(fields, group.FieldPeakRateEnabled)
@@ -27247,6 +27415,9 @@ func (m *GroupMutation) Fields() []string {
 	}
 	if m.image_count_billing != nil {
 		fields = append(fields, group.FieldImageCountBilling)
+	}
+	if m.api_formats != nil {
+		fields = append(fields, group.FieldAPIFormats)
 	}
 	if m.image_rate_independent != nil {
 		fields = append(fields, group.FieldImageRateIndependent)
@@ -27429,6 +27600,10 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.I18n()
 	case group.FieldRateMultiplier:
 		return m.RateMultiplier()
+	case group.FieldSubsiteDistributable:
+		return m.SubsiteDistributable()
+	case group.FieldSubsiteMinRateMultiplier:
+		return m.SubsiteMinRateMultiplier()
 	case group.FieldPeakRateEnabled:
 		return m.PeakRateEnabled()
 	case group.FieldPeakStart:
@@ -27461,6 +27636,8 @@ func (m *GroupMutation) Field(name string) (ent.Value, bool) {
 		return m.AllowBatchImageGeneration()
 	case group.FieldImageCountBilling:
 		return m.ImageCountBilling()
+	case group.FieldAPIFormats:
+		return m.APIFormats()
 	case group.FieldImageRateIndependent:
 		return m.ImageRateIndependent()
 	case group.FieldImageRateMultiplier:
@@ -27590,6 +27767,10 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldI18n(ctx)
 	case group.FieldRateMultiplier:
 		return m.OldRateMultiplier(ctx)
+	case group.FieldSubsiteDistributable:
+		return m.OldSubsiteDistributable(ctx)
+	case group.FieldSubsiteMinRateMultiplier:
+		return m.OldSubsiteMinRateMultiplier(ctx)
 	case group.FieldPeakRateEnabled:
 		return m.OldPeakRateEnabled(ctx)
 	case group.FieldPeakStart:
@@ -27622,6 +27803,8 @@ func (m *GroupMutation) OldField(ctx context.Context, name string) (ent.Value, e
 		return m.OldAllowBatchImageGeneration(ctx)
 	case group.FieldImageCountBilling:
 		return m.OldImageCountBilling(ctx)
+	case group.FieldAPIFormats:
+		return m.OldAPIFormats(ctx)
 	case group.FieldImageRateIndependent:
 		return m.OldImageRateIndependent(ctx)
 	case group.FieldImageRateMultiplier:
@@ -27786,6 +27969,20 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetRateMultiplier(v)
 		return nil
+	case group.FieldSubsiteDistributable:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteDistributable(v)
+		return nil
+	case group.FieldSubsiteMinRateMultiplier:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSubsiteMinRateMultiplier(v)
+		return nil
 	case group.FieldPeakRateEnabled:
 		v, ok := value.(bool)
 		if !ok {
@@ -27897,6 +28094,13 @@ func (m *GroupMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetImageCountBilling(v)
+		return nil
+	case group.FieldAPIFormats:
+		v, ok := value.([]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAPIFormats(v)
 		return nil
 	case group.FieldImageRateIndependent:
 		v, ok := value.(bool)
@@ -28280,6 +28484,9 @@ func (m *GroupMutation) AddedFields() []string {
 	if m.addrate_multiplier != nil {
 		fields = append(fields, group.FieldRateMultiplier)
 	}
+	if m.addsubsite_min_rate_multiplier != nil {
+		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
+	}
 	if m.addpeak_rate_multiplier != nil {
 		fields = append(fields, group.FieldPeakRateMultiplier)
 	}
@@ -28371,6 +28578,8 @@ func (m *GroupMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case group.FieldRateMultiplier:
 		return m.AddedRateMultiplier()
+	case group.FieldSubsiteMinRateMultiplier:
+		return m.AddedSubsiteMinRateMultiplier()
 	case group.FieldPeakRateMultiplier:
 		return m.AddedPeakRateMultiplier()
 	case group.FieldDailyLimitUsd:
@@ -28440,6 +28649,13 @@ func (m *GroupMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddRateMultiplier(v)
+		return nil
+	case group.FieldSubsiteMinRateMultiplier:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSubsiteMinRateMultiplier(v)
 		return nil
 	case group.FieldPeakRateMultiplier:
 		v, ok := value.(float64)
@@ -28644,6 +28860,9 @@ func (m *GroupMutation) ClearedFields() []string {
 	if m.FieldCleared(group.FieldDescription) {
 		fields = append(fields, group.FieldDescription)
 	}
+	if m.FieldCleared(group.FieldSubsiteMinRateMultiplier) {
+		fields = append(fields, group.FieldSubsiteMinRateMultiplier)
+	}
 	if m.FieldCleared(group.FieldDuplicateOperationID) {
 		fields = append(fields, group.FieldDuplicateOperationID)
 	}
@@ -28726,6 +28945,9 @@ func (m *GroupMutation) ClearField(name string) error {
 		return nil
 	case group.FieldDescription:
 		m.ClearDescription()
+		return nil
+	case group.FieldSubsiteMinRateMultiplier:
+		m.ClearSubsiteMinRateMultiplier()
 		return nil
 	case group.FieldDuplicateOperationID:
 		m.ClearDuplicateOperationID()
@@ -28819,6 +29041,12 @@ func (m *GroupMutation) ResetField(name string) error {
 	case group.FieldRateMultiplier:
 		m.ResetRateMultiplier()
 		return nil
+	case group.FieldSubsiteDistributable:
+		m.ResetSubsiteDistributable()
+		return nil
+	case group.FieldSubsiteMinRateMultiplier:
+		m.ResetSubsiteMinRateMultiplier()
+		return nil
 	case group.FieldPeakRateEnabled:
 		m.ResetPeakRateEnabled()
 		return nil
@@ -28866,6 +29094,9 @@ func (m *GroupMutation) ResetField(name string) error {
 		return nil
 	case group.FieldImageCountBilling:
 		m.ResetImageCountBilling()
+		return nil
+	case group.FieldAPIFormats:
+		m.ResetAPIFormats()
 		return nil
 	case group.FieldImageRateIndependent:
 		m.ResetImageRateIndependent()
@@ -58362,6 +58593,8 @@ type UserMutation struct {
 	status                           *string
 	subsite_id                       *int64
 	addsubsite_id                    *int64
+	supplier_id                      *int64
+	addsupplier_id                   *int64
 	username                         *string
 	notes                            *string
 	totp_secret_encrypted            *string
@@ -59079,6 +59312,76 @@ func (m *UserMutation) ResetSubsiteID() {
 	m.subsite_id = nil
 	m.addsubsite_id = nil
 	delete(m.clearedFields, user.FieldSubsiteID)
+}
+
+// SetSupplierID sets the "supplier_id" field.
+func (m *UserMutation) SetSupplierID(i int64) {
+	m.supplier_id = &i
+	m.addsupplier_id = nil
+}
+
+// SupplierID returns the value of the "supplier_id" field in the mutation.
+func (m *UserMutation) SupplierID() (r int64, exists bool) {
+	v := m.supplier_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSupplierID returns the old "supplier_id" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldSupplierID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSupplierID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSupplierID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSupplierID: %w", err)
+	}
+	return oldValue.SupplierID, nil
+}
+
+// AddSupplierID adds i to the "supplier_id" field.
+func (m *UserMutation) AddSupplierID(i int64) {
+	if m.addsupplier_id != nil {
+		*m.addsupplier_id += i
+	} else {
+		m.addsupplier_id = &i
+	}
+}
+
+// AddedSupplierID returns the value that was added to the "supplier_id" field in this mutation.
+func (m *UserMutation) AddedSupplierID() (r int64, exists bool) {
+	v := m.addsupplier_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearSupplierID clears the value of the "supplier_id" field.
+func (m *UserMutation) ClearSupplierID() {
+	m.supplier_id = nil
+	m.addsupplier_id = nil
+	m.clearedFields[user.FieldSupplierID] = struct{}{}
+}
+
+// SupplierIDCleared returns if the "supplier_id" field was cleared in this mutation.
+func (m *UserMutation) SupplierIDCleared() bool {
+	_, ok := m.clearedFields[user.FieldSupplierID]
+	return ok
+}
+
+// ResetSupplierID resets all changes to the "supplier_id" field.
+func (m *UserMutation) ResetSupplierID() {
+	m.supplier_id = nil
+	m.addsupplier_id = nil
+	delete(m.clearedFields, user.FieldSupplierID)
 }
 
 // SetUsername sets the "username" field.
@@ -60624,7 +60927,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 30)
+	fields := make([]string, 0, 31)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -60660,6 +60963,9 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.subsite_id != nil {
 		fields = append(fields, user.FieldSubsiteID)
+	}
+	if m.supplier_id != nil {
+		fields = append(fields, user.FieldSupplierID)
 	}
 	if m.username != nil {
 		fields = append(fields, user.FieldUsername)
@@ -60747,6 +61053,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.Status()
 	case user.FieldSubsiteID:
 		return m.SubsiteID()
+	case user.FieldSupplierID:
+		return m.SupplierID()
 	case user.FieldUsername:
 		return m.Username()
 	case user.FieldNotes:
@@ -60816,6 +61124,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldStatus(ctx)
 	case user.FieldSubsiteID:
 		return m.OldSubsiteID(ctx)
+	case user.FieldSupplierID:
+		return m.OldSupplierID(ctx)
 	case user.FieldUsername:
 		return m.OldUsername(ctx)
 	case user.FieldNotes:
@@ -60944,6 +61254,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetSubsiteID(v)
+		return nil
+	case user.FieldSupplierID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSupplierID(v)
 		return nil
 	case user.FieldUsername:
 		v, ok := value.(string)
@@ -61091,6 +61408,9 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addsubsite_id != nil {
 		fields = append(fields, user.FieldSubsiteID)
 	}
+	if m.addsupplier_id != nil {
+		fields = append(fields, user.FieldSupplierID)
+	}
 	if m.addbalance_notify_threshold != nil {
 		fields = append(fields, user.FieldBalanceNotifyThreshold)
 	}
@@ -61119,6 +61439,8 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedConcurrency()
 	case user.FieldSubsiteID:
 		return m.AddedSubsiteID()
+	case user.FieldSupplierID:
+		return m.AddedSupplierID()
 	case user.FieldBalanceNotifyThreshold:
 		return m.AddedBalanceNotifyThreshold()
 	case user.FieldTotalRecharged:
@@ -61164,6 +61486,13 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddSubsiteID(v)
 		return nil
+	case user.FieldSupplierID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSupplierID(v)
+		return nil
 	case user.FieldBalanceNotifyThreshold:
 		v, ok := value.(float64)
 		if !ok {
@@ -61206,6 +61535,9 @@ func (m *UserMutation) ClearedFields() []string {
 	if m.FieldCleared(user.FieldSubsiteID) {
 		fields = append(fields, user.FieldSubsiteID)
 	}
+	if m.FieldCleared(user.FieldSupplierID) {
+		fields = append(fields, user.FieldSupplierID)
+	}
 	if m.FieldCleared(user.FieldTotpSecretEncrypted) {
 		fields = append(fields, user.FieldTotpSecretEncrypted)
 	}
@@ -61243,6 +61575,9 @@ func (m *UserMutation) ClearField(name string) error {
 		return nil
 	case user.FieldSubsiteID:
 		m.ClearSubsiteID()
+		return nil
+	case user.FieldSupplierID:
+		m.ClearSupplierID()
 		return nil
 	case user.FieldTotpSecretEncrypted:
 		m.ClearTotpSecretEncrypted()
@@ -61305,6 +61640,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldSubsiteID:
 		m.ResetSubsiteID()
+		return nil
+	case user.FieldSupplierID:
+		m.ResetSupplierID()
 		return nil
 	case user.FieldUsername:
 		m.ResetUsername()

@@ -269,6 +269,7 @@ type OpenAIForwardResult struct {
 	// Populated only by server-side asynchronous task settlement.
 	AgentPricing         *AgentBillingSnapshot `json:"-"`
 	AgentPricingCaptured bool                  `json:"-"`
+	PricingTask          *PricingTask          `json:"-"`
 	SLAExcluded          bool                  // A metered rejection must not become a successful SLA request.
 	AuthConnectionID     string
 	// RegionalMetered prevents the legacy asynchronous path from double charging.
@@ -371,6 +372,8 @@ type OpenAIForwardResult struct {
 	SearchCount int
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
+	// CustomMeter is what a custom interface measured.
+	CustomMeter *CustomAPIMeter `json:"-"`
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
@@ -616,6 +619,7 @@ type OpenAIGatewayService struct {
 	resolver               *ModelPricingResolver
 	channelService         *ChannelService
 	balanceNotifyService   *BalanceNotifyService
+	effortFallbackCache    effortFallbackCache
 	settingService         *SettingService
 	userPlatformQuotaRepo  UserPlatformQuotaRepository
 	liveAttestation        liveattestation.Provider
@@ -646,6 +650,7 @@ type OpenAIGatewayService struct {
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
 	openaiWSFallbackUntil               sync.Map // key: int64(accountID), value: time.Time
+	openaiWSIngressHandshakeCooldown    sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil      sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockLocks      sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiAccountRuntimeBlockGeneration sync.Map // key: int64(accountID), value: uint64

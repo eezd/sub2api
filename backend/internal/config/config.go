@@ -122,11 +122,19 @@ type Config struct {
 	Chat                    ChatConfig                    `mapstructure:"chat"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 	SupportTicket           SupportTicketStorageConfig    `mapstructure:"support_ticket"`
+	NativeIPv6              NativeIPv6Config              `mapstructure:"native_ipv6"`
 
 	ImageTaskResultTTLSeconds int `mapstructure:"image_task_result_ttl_seconds"`
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
+}
+
+// NativeIPv6Config lets accounts leave through individual addresses of an IPv6
+// network routed to this host. Both fields empty keeps the feature off.
+type NativeIPv6Config struct {
+	Prefix    string `mapstructure:"prefix"`
+	Interface string `mapstructure:"interface"`
 }
 
 // SimpleModeConfig controls optional behavior in simple mode.
@@ -1299,11 +1307,13 @@ const (
 
 // ResponsesHistoryImagesConfig 按客户端 API Key ID 限定 Responses 历史图片预算。
 type ResponsesHistoryImagesConfig struct {
-	Mode       string  `mapstructure:"mode"`
-	WarnMiB    int     `mapstructure:"warn_mib"`
-	CompactMiB int     `mapstructure:"compact_mib"`
-	MaxMiB     int     `mapstructure:"max_mib"`
-	APIKeyIDs  []int64 `mapstructure:"api_key_ids"`
+	EnableDeepSeek bool    `mapstructure:"enable_deepseek"`
+	OmitOldImages  bool    `mapstructure:"omit_old_images"`
+	Mode           string  `mapstructure:"mode"`
+	WarnMiB        int     `mapstructure:"warn_mib"`
+	CompactMiB     int     `mapstructure:"compact_mib"`
+	MaxMiB         int     `mapstructure:"max_mib"`
+	APIKeyIDs      []int64 `mapstructure:"api_key_ids"`
 }
 
 // AppliesToAPIKey 仅匹配显式启用的模式和列出的正整数 ID，空列表不匹配任何 Key。
@@ -1432,6 +1442,9 @@ type GatewayConfig struct {
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
 	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
 	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
+	// ResponsesForwardMemoryBudgetBytes limits estimated large HTTP Responses
+	// forwarding buffers independently of ingress. Zero preserves existing behavior.
+	ResponsesForwardMemoryBudgetBytes int64 `mapstructure:"responses_forward_memory_budget_bytes"`
 	// TextMaxBodySize limits endpoints that cannot carry inline image/video payloads.
 	TextMaxBodySize int64 `mapstructure:"text_max_body_size"`
 	// ResponsesHistoryImages is disabled by default and never applies to unlisted API keys.
@@ -2883,6 +2896,10 @@ func setDefaults() {
 	// Async image task result retention.
 	viper.SetDefault("image_task_result_ttl_seconds", 86400)
 
+	// Native IPv6 egress. Empty defaults keep NATIVE_IPV6_* reachable by AutomaticEnv.
+	viper.SetDefault("native_ipv6.prefix", "")
+	viper.SetDefault("native_ipv6.interface", "")
+
 	// Image storage (async image task result offload to S3-compatible object storage)
 	viper.SetDefault("image_storage.enabled", false)
 	viper.SetDefault("image_storage.region", "auto")
@@ -3173,8 +3190,11 @@ func setDefaults() {
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
+	viper.SetDefault("gateway.responses_forward_memory_budget_bytes", int64(0))
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
 	viper.SetDefault("gateway.responses_history_images.mode", ResponsesHistoryImagesModeOff)
+	viper.SetDefault("gateway.responses_history_images.enable_deepseek", false)
+	viper.SetDefault("gateway.responses_history_images.omit_old_images", false)
 	viper.SetDefault("gateway.responses_history_images.warn_mib", 60)
 	viper.SetDefault("gateway.responses_history_images.compact_mib", 80)
 	viper.SetDefault("gateway.responses_history_images.max_mib", 96)
@@ -4049,6 +4069,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must not be negative")
+	}
+	if c.Gateway.ResponsesForwardMemoryBudgetBytes < 0 {
+		return fmt.Errorf("gateway.responses_forward_memory_budget_bytes must not be negative")
 	}
 
 	if c.Gateway.MaxBodySize <= 0 {

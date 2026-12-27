@@ -154,6 +154,7 @@ vite.config.js
 user-traffic-pending/
 docs/*
 !docs/ops-alert-error-report.md
+!docs/api-key-group-failover.md
 !docs/claude-text-tool-guard.md
 !docs/account-platform-edit.md
 !docs/openai-totp-factor-recovery.md
@@ -171,6 +172,7 @@ docs/*
 !docs/security-penalties.md
 !docs/ip-risk-control.md
 !docs/docker-trusted-proxies.md
+!docs/native-ipv6-egress.md
 !docs/anonymous-api-guard.md
 !docs/registration-email-alias-block.md
 !docs/openai-ws-sse-acceleration.md
@@ -295,4 +297,5 @@ tools/local-worker/
 !docs/BINANCE_UID_PAYMENT.md
 
 !docs/gemini-upstream-protocols.md
+!docs/email-code-protection.md
 !docs/pricing/

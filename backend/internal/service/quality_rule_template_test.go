@@ -235,6 +235,12 @@ func TestProvideScheduledTestServiceWiresTemplateRepository(t *testing.T) {
 	templates := newFakeTemplateRepo(plans)
 	svc := ProvideScheduledTestService(plans, &pelicanResults{}, templates, nil)
 	require.Same(t, templates, svc.templateRepo)
+	require.Nil(t, svc.settings)
+
+	settings := &struct{ SettingRepository }{}
+	wired := ProvideScheduledTestServiceWithSettings(plans, &pelicanResults{}, templates, nil, settings)
+	require.Same(t, templates, wired.templateRepo)
+	require.Same(t, settings, wired.settings)
 }
 
 func TestQualityTemplateCoversMatchingAndLaterAccounts(t *testing.T) {

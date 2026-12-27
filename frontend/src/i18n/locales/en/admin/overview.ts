@@ -425,7 +425,7 @@ export default {
 
     affiliates: {
       invitesDescription: 'View site-wide inviter and invitee relationships',
-      rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges',
+      rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges, plus refund reversals',
       transfersDescription: 'View affiliate quota transfers into balance and offline withdrawals',
       errors: {
         loadFailed: 'Failed to load affiliate records',
@@ -446,6 +446,7 @@ export default {
         orderAmount: 'Top-up Amount',
         payAmount: 'Paid Amount',
         rebateAmount: 'Rebate Amount',
+        refundReversal: 'Refund reversal',
         paymentType: 'Payment Method',
         orderStatus: 'Order Status',
         transferAmount: 'Transfer Amount',
@@ -712,6 +713,8 @@ export default {
       depositAmount: 'Deposit Amount',
       withdrawAmount: 'Withdraw Amount',
       withdrawAll: 'All',
+      reverseAffiliateRebate: "Also take back the inviter's rebate",
+      reverseAffiliateRebateHint: 'Takes back the rebate for the refunded amount, starting from the latest recharge. No effect without an inviter or past rebates. Uncheck when correcting a mistaken deposit.',
       currentBalance: 'Current Balance',
       depositNotesPlaceholder:
         'e.g., New user registration bonus, promotional credit, compensation, etc.',
@@ -1131,6 +1134,10 @@ export default {
         defaultValidityDays: 'Default Validity (Days)',
         validityHint: 'Number of days the subscription is valid when assigned to a user',
         noLimit: 'No limit'
+      },
+      apiFormats: {
+        title: 'APIs offered to customers',
+        hint: 'Customers who call an unchecked API with this group get a clear error. For APIs the upstream lacks, set up format conversion in the account.'
       },
       imagePricing: {
         title: 'Image Generation Pricing',

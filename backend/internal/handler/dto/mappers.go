@@ -16,6 +16,7 @@ func UserFromServiceShallow(u *service.User) *User {
 	}
 	return &User{
 		ID:                         u.ID,
+		SupplierID:                 u.SupplierID,
 		Email:                      u.Email,
 		Username:                   u.Username,
 		Role:                       u.Role,
@@ -132,8 +133,8 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 		t := k.Window5hStart.Add(service.RateLimitWindow5h)
 		out.Reset5hAt = &t
 	}
-	if k.Window1dStart != nil && !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
-		t := k.Window1dStart.Add(service.RateLimitWindow1d)
+	if k.RateLimit1d > 0 || !service.IsWindowExpired(k.Window1dStart, service.RateLimitWindow1d) {
+		t := service.NextAPIKeyDailyReset(time.Now())
 		out.Reset1dAt = &t
 	}
 	if k.Window7dStart != nil && !service.IsWindowExpired(k.Window7dStart, service.RateLimitWindow7d) {
@@ -227,6 +228,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		AllowImageGeneration:            g.AllowImageGeneration,
 		AllowBatchImageGeneration:       g.AllowBatchImageGeneration,
 		ImageCountBilling:               g.ImageCountBilling,
+		APIFormats:                      append([]string{}, g.APIFormats...),
 		ImageRateIndependent:            g.ImageRateIndependent,
 		ImageRateMultiplier:             g.ImageRateMultiplier,
 		BatchImageDiscountMultiplier:    g.BatchImageDiscountMultiplier,
@@ -742,6 +744,14 @@ func AccountSummaryFromService(a *service.Account) *AccountSummary {
 	}
 }
 
+// publicPriceRules leaves out the tier labels of channels, which only administrators see.
+func publicPriceRules(l *service.UsageLog) string {
+	if l.BillingTier == nil || l.BillingMode == nil || *l.BillingMode != string(service.BillingModeToken) {
+		return ""
+	}
+	return *l.BillingTier
+}
+
 func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 	// 普通用户 DTO：严禁包含管理员字段（例如 account_rate_multiplier、account、upstream_model）。
 	requestType := l.EffectiveRequestType()
@@ -759,6 +769,7 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		RequestID:                 l.RequestID,
 		Model:                     requestedModel,
 		ServiceTier:               l.ServiceTier,
+		PriceRules:                publicPriceRules(l),
 		ReasoningEffort:           userFacingReasoningEffort(l),
 		InboundEndpoint:           l.InboundEndpoint,
 		GroupID:                   l.GroupID,

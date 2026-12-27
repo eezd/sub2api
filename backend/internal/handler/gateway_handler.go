@@ -393,6 +393,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
 
 	if platform == service.PlatformGemini {
+		startRequestFailover(c, h.gatewayService, h.maxAccountSwitchesGemini, reqStream, SSEPingFormatClaude)
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
 		fs.SetBoundAccountID(sessionBoundAccountID)
 		stickyGuard := newStickySessionRollbackGuard(h.gatewayService, sessionKey)
@@ -561,7 +562,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := writtenOutputSize(c)
 			if account.Platform == service.PlatformAntigravity {
 				result, err = h.antigravityGatewayService.ForwardGemini(
 					requestCtx,
@@ -587,10 +588,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if writtenOutputSize(c) != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, service.PlatformGemini, true)
 						return
 					}
+					streamStarted = streamStarted || c.Writer.Written()
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
@@ -767,6 +769,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	startRequestFailover(c, h.gatewayService, h.maxAccountSwitches, reqStream, SSEPingFormatClaude)
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		fs.SetBoundAccountID(sessionBoundAccountID)
@@ -1226,7 +1229,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				h.handleStreamingAwareError(c, http.StatusBadGateway, "api_error", "Cannot begin Anthropic passthrough after the response has started", true)
 				return
 			}
-			writerSizeBeforeForward := c.Writer.Size()
+			writerSizeBeforeForward := writtenOutputSize(c)
 			var probeResponse *probePenaltyResponse
 			if account.ProbePenaltyMinimum() > 0 {
 				if !h.gatewayService.ProbePenaltySettlementEnabled() {
@@ -1502,10 +1505,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if writtenOutputSize(c) != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
 						return
 					}
+					streamStarted = streamStarted || c.Writer.Written()
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 					switch action {
 					case FailoverContinue:
@@ -2236,18 +2240,7 @@ func (h *GatewayHandler) buildUsageQuotaResponse(ctx context.Context, apiKey *se
 				rateLimits = append(rateLimits, entry)
 			}
 			if apiKey.RateLimit1d > 0 {
-				used := rateLimitData.EffectiveUsage1d()
-				entry := gin.H{
-					"window":       "1d",
-					"limit":        apiKey.RateLimit1d,
-					"used":         used,
-					"remaining":    max(0, apiKey.RateLimit1d-used),
-					"window_start": rateLimitData.Window1dStart,
-				}
-				if rateLimitData.Window1dStart != nil && !service.IsWindowExpired(rateLimitData.Window1dStart, service.RateLimitWindow1d) {
-					entry["reset_at"] = rateLimitData.Window1dStart.Add(service.RateLimitWindow1d)
-				}
-				rateLimits = append(rateLimits, entry)
+				rateLimits = append(rateLimits, apiKeyDailyUsageEntry(apiKey.RateLimit1d, rateLimitData, time.Now()))
 			}
 			if apiKey.RateLimit7d > 0 {
 				used := rateLimitData.EffectiveUsage7d()
@@ -2543,7 +2536,7 @@ func gatewayForwardErrorAlreadyCommunicated(c *gin.Context, writerSizeBeforeForw
 	if err == nil || c == nil || c.Writer == nil {
 		return false
 	}
-	if c.Writer.Size() == writerSizeBeforeForward {
+	if writtenOutputSize(c) == writerSizeBeforeForward {
 		return false
 	}
 
@@ -2984,6 +2977,28 @@ func sendMockInterceptResponse(c *gin.Context, model string, interceptType Inter
 	c.JSON(http.StatusOK, response)
 }
 
+func apiKeyDailyUsageEntry(limit float64, data *service.APIKeyRateLimitData, now time.Time) gin.H {
+	start := service.APIKeyDayStart(now)
+	used := 0.0
+	if data.Window1dStart != nil && !data.Window1dStart.Before(start) {
+		used = data.Usage1d
+	}
+	return gin.H{
+		"window":       "1d",
+		"limit":        limit,
+		"used":         used,
+		"remaining":    max(0, limit-used),
+		"window_start": start,
+		"reset_at":     service.NextAPIKeyDailyReset(now),
+	}
+}
+
+func apiKeyDailyLimitDetails(now time.Time) (string, int) {
+	reset := service.NextAPIKeyDailyReset(now)
+	msg := fmt.Sprintf("该 API Key 每日额度已耗尽，将于北京时间 %s 自动重置。", reset.Format("2006-01-02 15:04"))
+	return msg, int(math.Ceil(reset.Sub(now).Seconds()))
+}
+
 // extractQuotaResetSeconds 从 quota 错误的 metadata 中提取 window_resets_at 并计算
 // 距重置剩余秒数。fallback 路径必须返回 ≥1 秒，避免客户端立即重试无限循环。
 func extractQuotaResetSeconds(err error) int {
@@ -3027,8 +3042,8 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 		return http.StatusTooManyRequests, "rate_limit_exceeded", msg, 0
 	}
 	if errors.Is(err, service.ErrAPIKeyRateLimit1dExceeded) {
-		msg := pkgerrors.Message(err)
-		return http.StatusTooManyRequests, "rate_limit_exceeded", msg, 0
+		msg, seconds := apiKeyDailyLimitDetails(time.Now())
+		return http.StatusTooManyRequests, "rate_limit_exceeded", msg, seconds
 	}
 	if errors.Is(err, service.ErrAPIKeyRateLimit7dExceeded) {
 		msg := pkgerrors.Message(err)

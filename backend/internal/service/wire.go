@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"time"
 
@@ -515,6 +516,21 @@ func ProvideProxyExpiryService(proxyRepo ProxyRepository, cfg *config.Config) *P
 	return svc
 }
 
+// ProvideNativeIPv6Service attaches IPv6 exits to account administration. It is
+// not a background job: every serving process needs its source addresses.
+func ProvideNativeIPv6Service(cfg *config.Config, proxies ProxyRepository, settings SettingRepository, admin AdminService) (*NativeIPv6Service, error) {
+	store, ok := proxies.(NativeIPv6Store)
+	if !ok {
+		return nil, errors.New("proxy repository does not support native IPv6 addresses")
+	}
+	svc := NewNativeIPv6Service(cfg.NativeIPv6, store, settings)
+	if impl, ok := admin.(*adminServiceImpl); ok {
+		impl.nativeIPv6 = svc
+	}
+	svc.Start()
+	return svc, nil
+}
+
 // ProvideSubscriptionExpiryService creates and starts SubscriptionExpiryService.
 func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, settingRepo SettingRepository, notificationEmailService *NotificationEmailService, lockCache LeaderLockCache, db *sql.DB, cfg *config.Config) *SubscriptionExpiryService {
 	svc := NewSubscriptionExpiryService(userSubRepo, time.Minute)
@@ -556,6 +572,9 @@ func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountReposi
 	if snapshot != nil && snapshot.localSnapshotReader != nil {
 		svc.performancePauses = localPerformancePauseReader{reader: snapshot.localSnapshotReader}
 		svc.SetUpstreamPoolAccountReader(localPoolReader{reader: snapshot.localSnapshotReader})
+	} else if limits, ok := accountRepo.(ProviderLimitReader); ok {
+		// A regional node has neither the provider table nor the shared counters.
+		svc.SetProviderLimitReader(limits)
 	}
 	if runtime, ok := cache.(interface{ RunRegionalRuntime(context.Context) }); ok {
 		go runtime.RunRegionalRuntime(svc.apiKeyQueueStopContext())
@@ -789,19 +808,31 @@ func ProvideGeminiCachedContentService(repo GeminiCachedContentRepository, compa
 	return svc
 }
 
+// Wire requires a single SettingRepository, while standalone callers may omit it.
+func ProvideScheduledTestServiceWithSettings(
+	plans ScheduledTestPlanRepository,
+	results ScheduledTestResultRepository,
+	templates QualityRuleTemplateRepository,
+	accountTests *AccountTestService,
+	settings SettingRepository,
+) *ScheduledTestService {
+	return ProvideScheduledTestService(plans, results, templates, accountTests, settings)
+}
+
 // ProvideScheduledTestService creates ScheduledTestService.
-// ProvideSupportTicketService builds the ticket service with the AI
-// pre-review hook attached; the engine reads tickets through the repository,
-// so there is no service-to-service cycle.
 func ProvideScheduledTestService(
 	planRepo ScheduledTestPlanRepository,
 	resultRepo ScheduledTestResultRepository,
 	templateRepo QualityRuleTemplateRepository,
 	accountTests *AccountTestService,
+	settings ...SettingRepository,
 ) *ScheduledTestService {
 	svc := NewScheduledTestService(planRepo, resultRepo)
 	svc.templateRepo = templateRepo
 	svc.accountTests = accountTests
+	if len(settings) > 0 {
+		svc.settings = settings[0]
+	}
 	if accountTests != nil {
 		svc.qualityModels = svc.accountQualityModels
 	}
@@ -1077,6 +1108,16 @@ func ProvideAPIKeyServiceWithGroupProtection(
 	svc, err := ProvideAPIKeyService(apiKeyRepo, userRepo, groupRepo, userSubRepo, userGroupRateRepo, cache, cfg, billingCacheService, concurrencyService, authority, autoCredit)
 	if err == nil {
 		svc.SetCollaboration(teams, sites)
+		if sites != nil {
+			sites.afterTransfer = func(ctx context.Context, owner int64) {
+				svc.InvalidateAuthCacheByUserID(ctx, owner)
+				if billingCacheService != nil {
+					if err := billingCacheService.InvalidateUserBalance(ctx, owner); err != nil {
+						logger.LegacyPrintf("service.subsite", "invalidate balance for owner %d: %v", owner, err)
+					}
+				}
+			}
+		}
 		svc.AppOAuth = NewAppOAuthService(db, svc)
 		svc.groupAntiDistillation = protection
 		svc.accountAntiDistillation = accountProtection
@@ -1110,7 +1151,7 @@ var ProviderSet = wire.NewSet(
 	NewProxyService,
 	NewLotteryService,
 	ProvideRedeemService,
-	NewCatfkService,
+	ProvideCatfkService,
 	NewPromoService,
 	ProvideUsageService,
 	NewDashboardService,
@@ -1199,6 +1240,7 @@ var ProviderSet = wire.NewSet(
 	ProvideOpenAICodexVersionSyncService,
 	ProvideClaudeCodeVersionSyncService,
 	ProvideProxyExpiryService,
+	ProvideNativeIPv6Service,
 	ProvideSubscriptionExpiryService,
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,
@@ -1220,7 +1262,7 @@ var ProviderSet = wire.NewSet(
 	NewPelicanGroupTestService,
 	NewControlledExperimentGateway,
 	NewControlledExperimentService,
-	ProvideScheduledTestService,
+	ProvideScheduledTestServiceWithSettings,
 	ProvideScheduledTestRunnerService,
 	NewQualityJudgeService,
 	NewGroupCapacityService,
@@ -1229,6 +1271,7 @@ var ProviderSet = wire.NewSet(
 	ProvidePublicTransitService,
 	NewModelPricingResolver,
 	NewModelPlazaPerformanceService,
+	NewCustomUpstreamService,
 	NewModelPlazaService,
 	ProvideContentModerationService,
 	NewAffiliateService,

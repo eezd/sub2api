@@ -169,6 +169,7 @@ func ValidateSimpleModeGroupOperation(cfg *config.Config, operation AdminGroupOp
 
 // CreateUserInput represents input for creating a new user via admin operations.
 type CreateUserInput struct {
+	SupplierID           *int64 `json:"-"`
 	Email                string
 	Password             string
 	Username             string
@@ -185,6 +186,7 @@ type CreateUserInput struct {
 }
 
 type UpdateUserInput struct {
+	Supplier         *bool
 	Email            string
 	Password         string
 	Username         *string
@@ -274,6 +276,7 @@ type CreateGroupInput struct {
 	AllowImageGenerationExplicit *bool
 	AllowBatchImageGeneration    bool
 	ImageCountBilling            bool
+	APIFormats                   []string
 	ImageRateIndependent         bool
 	ImageRateMultiplier          *float64
 	BatchImageDiscountMultiplier *float64
@@ -365,6 +368,7 @@ type UpdateGroupInput struct {
 	AllowImageGeneration         *bool
 	AllowBatchImageGeneration    *bool
 	ImageCountBilling            *bool
+	APIFormats                   *[]string
 	ImageRateIndependent         *bool
 	ImageRateMultiplier          *float64
 	BatchImageDiscountMultiplier *float64
@@ -446,6 +450,7 @@ const (
 )
 
 type CreateAccountInput struct {
+	SupplierImport           bool `json:"-"`
 	StreamOnly               *bool
 	InitialProxyIDs          []int64                       `json:"-"` // Server-owned, create-only pool selection.
 	InitialAPIKeyDisposition *OAuthAPIKeyDispositionConfig `json:"-"`
@@ -760,6 +765,7 @@ var ErrRPMStatusUnavailable = infraerrors.New(http.StatusNotImplemented, "RPM_ST
 // adminServiceImpl implements AdminService
 type adminServiceImpl struct {
 	lottery              *LotteryService
+	nativeIPv6           *NativeIPv6Service
 	mihomoProxyMu        sync.Mutex
 	excelOAuthReauth     *OpenAIOAuthReauthService
 	cfg                  *config.Config
@@ -820,6 +826,7 @@ func (s *adminServiceImpl) invalidateOpenAIVideoOptInCache() {
 
 type adminRechargeAffiliateAccruer interface {
 	AccrueInviteRebate(ctx context.Context, inviteeUserID int64, baseRechargeAmount float64) (float64, error)
+	ReverseInviteRebate(ctx context.Context, inviteeUserID int64, refundAmount float64) (float64, error)
 }
 
 type userGroupRateBatchReader interface {

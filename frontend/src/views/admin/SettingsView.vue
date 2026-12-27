@@ -50,8 +50,20 @@
                   class="settings-tab-badge"
                 />
                 <NewFeatureBadge
+                  v-if="tab.key === 'features'"
+                  :notice-id="NEW_FEATURE_NOTICES.groupFailover"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
                   v-if="tab.key === 'email'"
                   :notice-id="NEW_FEATURE_NOTICES.resendEmailProvider"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'security'"
+                  :notice-id="NEW_FEATURE_NOTICES.emailCodeProtection"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -80,6 +92,12 @@
                   class="settings-tab-badge"
                 />
                 <NewFeatureBadge
+                  v-if="tab.key === 'features' && form.model_plaza_mode === 'v2'"
+                  :notice-id="NEW_FEATURE_NOTICES.modelPlazaDetails"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
                   v-if="tab.key === 'gateway'"
                   :notice-id="NEW_FEATURE_NOTICES.openai409OmitEncryptedHistory"
                   :user-id="authStore.user?.id"
@@ -94,6 +112,12 @@
                 <NewFeatureBadge
                   v-if="tab.key === 'gateway'"
                   :notice-id="NEW_FEATURE_NOTICES.openaiSameUserContinuation"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'gateway'"
+                  :notice-id="NEW_FEATURE_NOTICES.openaiWebSocketIngress"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -123,6 +147,18 @@
                 />
                 <NewFeatureBadge
                   v-if="tab.key === 'payment'"
+                  :notice-id="NEW_FEATURE_NOTICES.wanfubaoPayment"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'payment'"
+                  :notice-id="NEW_FEATURE_NOTICES.rechargeFeeWaiver"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'payment'"
                   :notice-id="NEW_FEATURE_NOTICES.bepusdtPayment"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
@@ -130,6 +166,12 @@
                 <NewFeatureBadge
                   v-if="tab.key === 'payment'"
                   :notice-id="NEW_FEATURE_NOTICES.catfkRecharge"
+                  :user-id="authStore.user?.id"
+                  class="settings-tab-badge"
+                />
+                <NewFeatureBadge
+                  v-if="tab.key === 'payment'"
+                  :notice-id="NEW_FEATURE_NOTICES.liandongDirectPayment"
                   :user-id="authStore.user?.id"
                   class="settings-tab-badge"
                 />
@@ -671,6 +713,33 @@
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{ t('accountPerformance.settings.description') }}</p>
             </div>
             <AccountPerformanceSettings />
+          </div>
+
+          <div id="openai-websocket-ingress" class="card">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 id="settings-section-openai-websocket-ingress" tabindex="-1" class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.openaiWebSocketIngress.title") }}
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.openaiWebSocketIngress" :user-id="authStore.user?.id" />
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.openaiWebSocketIngress.description") }}
+              </p>
+            </div>
+            <OpenAIWebSocketIngressSettings />
+          </div>
+
+          <!-- Request failover -->
+          <div class="card">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 id="settings-section-request-failover" tabindex="-1" class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.requestFailover.title") }}
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.requestFailover" :user-id="authStore.user?.id" />
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.requestFailover.description") }}
+              </p>
+            </div>
+            <RequestFailoverSettings />
           </div>
 
           <!-- OpenAI Response Header Timeout -->
@@ -2000,6 +2069,53 @@
             </div>
           </div>
 
+          <section class="card" aria-labelledby="settings-section-email-code-protection">
+            <div class="flex items-start justify-between gap-4 px-6 py-4">
+              <div>
+                <h2 id="settings-section-email-code-protection" tabindex="-1" class="flex flex-wrap items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
+                  <span id="email-code-protection-title">{{ t("admin.settings.emailCodeProtection.title") }}</span>
+                  <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.emailCodeProtection" :user-id="authStore.user?.id" />
+                </h2>
+                <p id="email-code-protection-hint" class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.emailCodeProtection.description") }}
+                </p>
+              </div>
+              <Toggle
+                v-model="form.email_code_protection.enabled"
+                data-testid="email-code-protection-toggle"
+                aria-labelledby="email-code-protection-title"
+                aria-describedby="email-code-protection-hint"
+              />
+            </div>
+            <div v-if="form.email_code_protection.enabled" class="space-y-4 border-t border-gray-100 p-6 dark:border-dark-700">
+              <p class="text-sm text-gray-600 dark:text-gray-300">
+                {{ t("admin.settings.emailCodeProtection.windowHint") }}
+              </p>
+              <div class="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+                <label v-for="limit in emailCodeLimits" :key="limit.key" :data-settings-field="`emailCodeProtection.${limit.key}`" class="text-sm font-medium text-gray-900 dark:text-white">
+                  {{ t(`admin.settings.emailCodeProtection.${limit.key}`) }}
+                  <input
+                    v-model.number="form.email_code_protection[limit.key]"
+                    type="number"
+                    class="input mt-1"
+                    :min="limit.min"
+                    :max="limit.max"
+                    :data-testid="`email-code-${limit.key}`"
+                    required
+                  />
+                </label>
+              </div>
+              <p class="text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.emailCodeProtection.reserveHint", {
+                  total: form.email_code_protection.shared_per_minute + 5 * form.email_code_protection.reserve_per_minute,
+                }) }}
+              </p>
+              <p class="text-sm text-amber-700 dark:text-amber-400">
+                {{ t("admin.settings.emailCodeProtection.warning") }}
+              </p>
+            </div>
+          </section>
+
           <!-- API Key IP ACL Settings -->
           <div class="card">
             <div
@@ -2413,6 +2529,30 @@
                             )
                           : t("admin.settings.turnstile.secretKeyHint")
                       }}
+                    </p>
+                  </div>
+                  <div>
+                    <label
+                      class="mb-2 flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300"
+                    >
+                      {{ t("admin.settings.turnstile.loginExemptThreshold") }}
+                      <NewFeatureBadge
+                        :notice-id="
+                          NEW_FEATURE_NOTICES.turnstileLoginRechargeExemption
+                        "
+                        :user-id="authStore.user?.id"
+                      />
+                    </label>
+                    <input
+                      v-model.number="form.turnstile_login_exempt_threshold"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      class="input text-sm"
+                      data-testid="turnstile-login-exempt-threshold"
+                    />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.turnstile.loginExemptThresholdHint") }}
                     </p>
                   </div>
                 </div>
@@ -5627,10 +5767,11 @@
                   <label
                     v-for="field in openAIAdvancedSchedulerWeightFields"
                     :key="field.key"
+                    :data-settings-field="field.key"
                     class="block"
                   >
                     <span class="text-xs font-medium text-gray-600 dark:text-gray-400">
-                      {{ field.label }}
+                      {{ t(SCHEDULER_WEIGHT_LABELS[field.key]) }}
                     </span>
                     <input
                       v-model="form[field.key]"
@@ -7255,6 +7396,7 @@
               <h2 id="settings-section-custom-menu" tabindex="-1" class="text-lg font-semibold text-gray-900 dark:text-white">
                 {{ t("admin.settings.customMenu.title") }}
                 <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.oauthApplications" :user-id="authStore.user?.id" />
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.sidebarVisibility" :user-id="authStore.user?.id" />
               </h2>
               <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                 {{ t("admin.settings.customMenu.description") }}
@@ -7436,7 +7578,11 @@
                     />
                   </div>
 
-                  <label class="flex items-center gap-2 sm:col-span-2">
+                  <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
+                    <input v-model="item.hide_in_sidebar" type="checkbox" data-testid="custom-menu-hide-in-sidebar" />
+                    <span>{{ t("admin.settings.customMenu.hideInSidebar") }}</span>
+                  </label>
+                  <label class="flex items-center gap-2">
                     <input
                       v-model="item.hide_open_button"
                       type="checkbox"
@@ -7698,8 +7844,20 @@
         <!-- Tab: Features (功能开关) -->
         <div v-show="activeTab === 'features'" class="space-y-6">
           <ErrorRequestSettings v-model="form.error_requests_balance_mode" :user-id="authStore.user?.id" />
-        <SmartOpsSidebarSettings v-model="form.smart_ops_hidden_menu_items" />
+        <SmartOpsSidebarSettings
+          v-model="form.smart_ops_hidden_menu_items"
+          v-model:hidden="form.sidebar_hidden_menu_items"
+          :settings="form"
+        />
+        <div class="card flex items-center justify-between gap-4 px-6 py-4">
+          <div class="flex items-center gap-2">
+            <label for="paofu-ops-enabled" class="font-semibold">{{ t('supplierPortal.ops') }}</label>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.paofuOps" :user-id="authStore.user?.id" />
+          </div>
+          <Toggle id="paofu-ops-enabled" v-model="form.paofu_ops_enabled" />
+        </div>
         <GroupQualityRoutingSettings v-model="form.api_key_group_quality_routing_enabled" :multi-group-enabled="form.api_key_multi_group_enabled" :user-id="authStore.user?.id" />
+        <GroupFailoverSettings v-model="form.api_key_group_failover_enabled" :multi-group-enabled="form.api_key_multi_group_enabled" :user-id="authStore.user?.id" />
         <div class="card" data-testid="api-key-multi-group-settings">
           <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
             <h2 id="settings-section-api-key-multi-group" tabindex="-1" class="flex items-center gap-2 text-lg font-semibold text-gray-900 dark:text-white">
@@ -8063,6 +8221,12 @@
                 :user-id="authStore.user?.id"
                 class="ml-2 align-middle"
               />
+              <NewFeatureBadge
+                v-if="!form.model_plaza_enabled && form.model_plaza_mode === 'v2'"
+                :notice-id="NEW_FEATURE_NOTICES.modelPlazaDetails"
+                :user-id="authStore.user?.id"
+                class="ml-2 align-middle"
+              />
             </h2>
             <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
               {{ t('admin.settings.features.modelPlaza.description') }}
@@ -8123,6 +8287,25 @@
                 id="model-plaza-performance-enabled"
                 v-model="form.model_plaza_performance_enabled"
                 aria-describedby="model-plaza-performance-hint"
+              />
+            </div>
+
+            <div v-if="form.model_plaza_enabled && form.model_plaza_mode === 'v2'" id="model-plaza-scores" class="flex items-center justify-between gap-4">
+              <div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <label for="model-plaza-scores-enabled" class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t('admin.settings.features.modelPlaza.scores') }}
+                  </label>
+                  <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelPlazaDetails" :user-id="authStore.user?.id" />
+                </div>
+                <p id="model-plaza-scores-hint" class="mt-0.5 text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.features.modelPlaza.scoresHint') }}
+                </p>
+              </div>
+              <Toggle
+                id="model-plaza-scores-enabled"
+                v-model="form.model_plaza_scores_enabled"
+                aria-describedby="model-plaza-scores-hint"
               />
             </div>
 
@@ -9288,6 +9471,23 @@
                       }}
                     </p>
                   </div>
+                  <div data-testid="recharge-fee-waivers">
+                    <div class="mb-1 flex flex-wrap items-center gap-2">
+                      <span class="input-label">{{ t("admin.settings.payment.waiverTitle") }}</span>
+                      <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.rechargeFeeWaiver" :user-id="authStore.user?.id" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <label class="text-xs text-gray-600 dark:text-gray-300">
+                        {{ t("admin.settings.payment.waiverRegular") }}
+                        <input v-model.number="form.payment_recharge_fee_waiver_min" type="number" min="0" step="0.01" class="input mt-1" data-testid="ordinary-waiver-min" />
+                      </label>
+                      <label class="text-xs text-gray-600 dark:text-gray-300">
+                        {{ t("admin.settings.payment.waiverUSDT") }}
+                        <input v-model.number="form.payment_usdt_recharge_fee_waiver_min" type="number" min="0" step="0.01" class="input mt-1" data-testid="usdt-waiver-min" />
+                      </label>
+                    </div>
+                    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t("admin.settings.payment.waiverHint") }}</p>
+                  </div>
                   <div>
                     <label class="input-label"
                       >{{ t("admin.settings.payment.orderTimeout") }}
@@ -9507,6 +9707,11 @@
                         {{ pt.label }}
                       </button>
                       <NewFeatureBadge
+                        v-if="pt.value === 'qufu'"
+                        :notice-id="NEW_FEATURE_NOTICES.wanfubaoPayment"
+                        :user-id="authStore.user?.id"
+                      />
+                      <NewFeatureBadge
                         v-if="pt.value === 'binance_pay'"
                         :notice-id="NEW_FEATURE_NOTICES.binanceUIDPayment"
                         :user-id="authStore.user?.id"
@@ -9547,6 +9752,21 @@
                       </svg>
                     </a>
                   </p>
+                </div>
+                <div class="grid gap-4 sm:grid-cols-2" data-testid="payment-visible-method-routing">
+                  <div v-for="method in visiblePaymentMethods" :key="method.method" class="rounded-lg border border-gray-200 p-4 dark:border-dark-600">
+                    <h4 class="mb-3 text-sm font-medium text-gray-900 dark:text-white">{{ method.title }}</h4>
+                    <label :for="`payment-visible-${method.method}-source`" class="input-label">{{ t('admin.settings.paymentVisibleMethods.sourceLabel') }}</label>
+                    <select
+                      :id="`payment-visible-${method.method}-source`"
+                      v-model="form[method.sourceKey]"
+                      class="input"
+                      :data-testid="`payment-visible-${method.method}-source`"
+                    >
+                      <option v-for="option in paymentSourceOptions(method.method)" :key="String(option.value)" :value="option.value">{{ option.label }}</option>
+                    </select>
+                    <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.settings.paymentVisibleMethods.sourceHint') }}</p>
+                  </div>
                 </div>
                 <!-- Row 5: Help image + text -->
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -9611,6 +9831,8 @@
               />
             </div>
           </div>
+
+          <LiandongSettingsCard :user-id="authStore.user?.id" v-model="liandong" :proxies="webSearchProxies" />
 
           <!-- 充值优惠阶梯（独立卡片，与服务商管理同级） -->
           <RechargeBonusTierEditor
@@ -10212,6 +10434,8 @@ import { excelBPSImageLimits } from "@/utils/excelBPSImageLimits";
 import { ref, reactive, computed, onMounted, watch } from "vue";
 import { listPlatformIds } from "@/constants/platformCatalog";
 import { useI18n } from "vue-i18n";
+import { defaultEmailCodeProtection, emailCodeLimits, invalidEmailCodeLimit } from "@/utils/emailCodeProtection";
+import { SCHEDULER_WEIGHT_LABELS } from "@/constants/settingsFieldLabels";
 import { useSettingsNavigation } from "@/composables/useSettingsNavigation";
 import type { SettingsTab } from "@/utils/settingsSearch";
 import { adminAPI } from "@/api";
@@ -10227,8 +10451,11 @@ import {
   deriveWeChatConnectStoredMode,
   normalizeDefaultSubscriptionSettings,
   resolveWeChatConnectModeCapabilities,
+  getPaymentVisibleMethodSourceOptions,
+  normalizePaymentVisibleMethodSource,
 } from "@/api/admin/settings";
 import type {
+  EmailCodeProtection,
   AuthSourceDefaultsState,
   AuthSourceType,
   SystemSettings,
@@ -10241,9 +10468,12 @@ import type {
   WebSearchEmulationConfig,
   WebSearchProviderConfig,
   WebSearchTestResult,
+  PaymentVisibleMethod,
+  PaymentVisibleMethodSource,
 } from "@/api/admin/settings";
 import type {
   AdminGroup,
+  CustomMenuItem,
   LoginAgreementDocument,
   ModelPlazaMode,
   NotifyEmailEntry,
@@ -10277,7 +10507,10 @@ import GroupBadge from "@/components/common/GroupBadge.vue";
 import GroupOptionItem from "@/components/common/GroupOptionItem.vue";
 import RequestTimezoneSettings from "@/components/settings/RequestTimezoneSettings.vue";
 import AccountPerformanceSettings from "@/components/settings/AccountPerformanceSettings.vue";
+import RequestFailoverSettings from "@/components/settings/RequestFailoverSettings.vue";
 import Toggle from "@/components/common/Toggle.vue";
+import LiandongSettingsCard from "@/components/admin/settings/LiandongSettingsCard.vue";
+import { createLiandongForm, liandongPayload } from "@/components/admin/settings/liandongForm";
 import ProxySelector from "@/components/common/ProxySelector.vue";
 import ImageUpload from "@/components/common/ImageUpload.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
@@ -10308,14 +10541,15 @@ import { useAppStore, useAuthStore } from "@/stores";
 import { formatBalanceRechargeMultiplier } from "@/utils/rechargeBonus";
 import { useAdminSettingsStore } from "@/stores/adminSettings";
 import GroupQualityRoutingSettings from "@/components/admin/GroupQualityRoutingSettings.vue";
+import GroupFailoverSettings from "@/components/admin/GroupFailoverSettings.vue";
 import SmartOpsSidebarSettings from "@/components/settings/SmartOpsSidebarSettings.vue";
 import ErrorRequestSettings from '@/components/settings/ErrorRequestSettings.vue';
+import OpenAIWebSocketIngressSettings from '@/components/settings/OpenAIWebSocketIngressSettings.vue';
 import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import BetaAllowlistPicker from "@/components/admin/settings/BetaAllowlistPicker.vue";
 import GroupSelector from "@/components/common/GroupSelector.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
 import { DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS } from "@/constants/smartOpsMenu";
-import { normalizeVisibleMethod } from "@/components/payment/paymentFlow";
 import {
   isRegistrationEmailSuffixDomainValid,
   normalizeRegistrationEmailSuffixDomain,
@@ -10989,15 +11223,20 @@ type SettingsForm = Omit<
   | "wechat_connect_mobile_enabled"
   | "openai_oauth_scheduling_rate_multiplier"
 > & {
+  email_code_protection: EmailCodeProtection;
   /** Form always binds a concrete boolean (SystemSettings marks this optional). */
   api_key_multi_group_enabled: boolean;
   catfk_enabled: boolean;
+  sidebar_hidden_menu_items: string[];
+  paofu_ops_enabled: boolean;
   api_key_group_quality_routing_enabled: boolean;
+  api_key_group_failover_enabled: boolean;
   channel_monitor_hide_throughput: boolean;
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
   model_plaza_mode: ModelPlazaMode;
   model_plaza_performance_enabled: boolean;
+  model_plaza_scores_enabled: boolean;
   smtp_password: string;
   resend_api_key: string;
   turnstile_secret_key: string;
@@ -11054,6 +11293,7 @@ const channelMonitorModes = ['v1', 'v2', 'v3'] as const
 const modelPlazaModes = ['v1', 'v2'] as const
 let loadedModelPlazaMode: ModelPlazaMode = 'v1'
 let loadedPlazaPerformance = false
+let loadedPlazaScores = true
 let loadedPlazaCurrency = defaultPlazaCurrencySettings()
 
 function applyModelPlazaSettings(settings: SystemSettings) {
@@ -11061,6 +11301,8 @@ function applyModelPlazaSettings(settings: SystemSettings) {
   form.model_plaza_mode = loadedModelPlazaMode
   loadedPlazaPerformance = settings.model_plaza_performance_enabled === true
   form.model_plaza_performance_enabled = loadedPlazaPerformance
+  loadedPlazaScores = settings.model_plaza_scores_enabled !== false
+  form.model_plaza_scores_enabled = loadedPlazaScores
   loadedPlazaCurrency = settings.model_plaza_currency ?? defaultPlazaCurrencySettings()
 }
 
@@ -11078,6 +11320,7 @@ function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] 
   return listPlatformIds().filter((platform) => !!map?.[platform]);
 }
 
+const liandong = ref(createLiandongForm());
 const form = reactive<SettingsForm>({
   excel_bps_enabled: true,
   prism_browser_enabled: false,
@@ -11085,6 +11328,7 @@ const form = reactive<SettingsForm>({
   prism_browser_api_key_configured: false,
   prism_browser_api_key: "",
   registration_enabled: true,
+  email_code_protection: { ...defaultEmailCodeProtection },
   login_rate_limit_enabled: true,
   registration_ip_limit_enabled: true,
   email_verify_enabled: false,
@@ -11146,10 +11390,14 @@ const form = reactive<SettingsForm>({
   payment_balance_recharge_multiplier: 1,
   payment_subscription_usd_to_cny_rate: 0,
   payment_recharge_fee_rate: 0,
+  payment_recharge_fee_waiver_min: 0,
+  payment_usdt_recharge_fee_waiver_min: 0,
   payment_recharge_bonus_tiers: [],
   payment_recharge_bonus_mode: "bonus",
   payment_recharge_bonus_notice: "",
   payment_enabled_types: [],
+  payment_visible_method_alipay_source: "" as PaymentVisibleMethodSource,
+  payment_visible_method_wxpay_source: "" as PaymentVisibleMethodSource,
   payment_help_image_url: "",
   payment_help_text: "",
   payment_product_name_prefix: "",
@@ -11164,17 +11412,7 @@ const form = reactive<SettingsForm>({
   payment_alipay_mobile_precreate_deep_link: false,
   table_default_page_size: tablePageSizeDefault,
   table_page_size_options: [10, 20, 50, 100],
-  custom_menu_items: [] as Array<{
-    id: string;
-    label: string;
-    label_zh?: string;
-    label_en?: string;
-    icon_svg: string;
-    url: string;
-    visibility: "user" | "admin";
-    sort_order: number;
-    hide_open_button?: boolean;
-  }>,
+  custom_menu_items: [] as CustomMenuItem[],
   custom_endpoints: [] as Array<{
     name: string;
     endpoint: string;
@@ -11197,6 +11435,7 @@ const form = reactive<SettingsForm>({
   turnstile_site_key: "",
   turnstile_secret_key: "",
   turnstile_secret_key_configured: false,
+  turnstile_login_exempt_threshold: 100,
   tencent_captcha_enabled: false,
   tencent_captcha_app_id: "",
   tencent_captcha_app_secret_key: "",
@@ -11396,12 +11635,14 @@ const form = reactive<SettingsForm>({
   subscription_enabled: true,
   api_key_multi_group_enabled: true,
   api_key_group_quality_routing_enabled: false,
+  api_key_group_failover_enabled: false,
   public_transit_enabled: false,
   public_transit_page_enabled: false,
   // Model Plaza feature switches + description
   model_plaza_enabled: false,
   model_plaza_mode: 'v1',
   model_plaza_performance_enabled: false,
+  model_plaza_scores_enabled: true,
   model_plaza_require_auth: false,
   model_plaza_description: '',
   model_plaza_usd_to_cny_rate: 7,
@@ -11436,7 +11677,9 @@ const form = reactive<SettingsForm>({
   usage_show_cache_rate: true,
   usage_show_cache_rate_to_users: false,
   usage_show_upstream_response_model_to_users: false,
+  sidebar_hidden_menu_items: [] as string[],
   smart_ops_hidden_menu_items: [...DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS],
+  paofu_ops_enabled: false,
   request_capture_enabled: false,
   request_capture_quota_mib: 1024,
   request_capture_retention_days: 7,
@@ -11522,18 +11765,7 @@ function syncCaptchaProviderSelection(): void {
   }
 }
 
-type OpenAIAdvancedSchedulerOverrideKey =
-  | "openai_advanced_scheduler_lb_top_k"
-  | "openai_advanced_scheduler_weight_priority"
-  | "openai_advanced_scheduler_weight_load"
-  | "openai_advanced_scheduler_weight_queue"
-  | "openai_advanced_scheduler_weight_error_rate"
-  | "openai_advanced_scheduler_weight_ttft"
-  | "openai_advanced_scheduler_weight_reset"
-  | "openai_advanced_scheduler_weight_quota_headroom"
-  | "openai_advanced_scheduler_weight_upstream_cost"
-  | "openai_advanced_scheduler_weight_previous_response"
-  | "openai_advanced_scheduler_weight_session_sticky";
+type OpenAIAdvancedSchedulerOverrideKey = keyof typeof SCHEDULER_WEIGHT_LABELS;
 
 type OpenAIAdvancedSchedulerEffectiveKey =
   | "openai_advanced_scheduler_effective_lb_top_k"
@@ -11551,7 +11783,6 @@ type OpenAIAdvancedSchedulerEffectiveKey =
 const openAIAdvancedSchedulerWeightFields = computed<
   Array<{
     key: OpenAIAdvancedSchedulerOverrideKey;
-    label: string;
     placeholder: string;
   }>
 >(() => {
@@ -11570,57 +11801,46 @@ const openAIAdvancedSchedulerWeightFields = computed<
   return [
     {
       key: "openai_advanced_scheduler_lb_top_k",
-      label: t("admin.settings.openaiExperimentalScheduler.topKLabel"),
       placeholder: placeholder("openai_advanced_scheduler_effective_lb_top_k", "7"),
     },
     {
       key: "openai_advanced_scheduler_weight_priority",
-      label: t("admin.settings.openaiExperimentalScheduler.priorityWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_priority", "1"),
     },
     {
       key: "openai_advanced_scheduler_weight_load",
-      label: t("admin.settings.openaiExperimentalScheduler.loadWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_load", "1"),
     },
     {
       key: "openai_advanced_scheduler_weight_queue",
-      label: t("admin.settings.openaiExperimentalScheduler.queueWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_queue", "0.7"),
     },
     {
       key: "openai_advanced_scheduler_weight_error_rate",
-      label: t("admin.settings.openaiExperimentalScheduler.errorRateWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_error_rate", "0.8"),
     },
     {
       key: "openai_advanced_scheduler_weight_ttft",
-      label: t("admin.settings.openaiExperimentalScheduler.ttftWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_ttft", "0.5"),
     },
     {
       key: "openai_advanced_scheduler_weight_reset",
-      label: t("admin.settings.openaiExperimentalScheduler.resetWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_reset", "0"),
     },
     {
       key: "openai_advanced_scheduler_weight_quota_headroom",
-      label: t("admin.settings.openaiExperimentalScheduler.quotaHeadroomWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_quota_headroom", "0"),
     },
     {
       key: "openai_advanced_scheduler_weight_upstream_cost",
-      label: t("admin.settings.openaiExperimentalScheduler.upstreamCostWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_upstream_cost", "0"),
     },
     {
       key: "openai_advanced_scheduler_weight_previous_response",
-      label: t("admin.settings.openaiExperimentalScheduler.previousResponseWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_previous_response", "5"),
     },
     {
       key: "openai_advanced_scheduler_weight_session_sticky",
-      label: t("admin.settings.openaiExperimentalScheduler.sessionStickyWeight"),
       placeholder: placeholder("openai_advanced_scheduler_effective_weight_session_sticky", "3"),
     },
   ];
@@ -11808,15 +12028,16 @@ async function testWebSearchProvider() {
 
 async function loadWebSearchConfig() {
   try {
-    const [resp, proxiesResp] = await Promise.all([
+    const [resp] = await Promise.all([
       adminAPI.settings.getWebSearchEmulationConfig(),
-      adminAPI.proxies.list().catch(() => ({ items: [] as Proxy[] })),
+      adminAPI.proxies.getAll().then(proxies => {
+        webSearchProxies.value = proxies;
+      }).catch(() => { webSearchProxies.value = []; }),
     ]);
     if (resp) {
       webSearchConfig.enabled = resp.enabled || false;
       webSearchConfig.providers = resp.providers || [];
     }
-    webSearchProxies.value = proxiesResp.items || [];
   } catch (err: unknown) {
     // 404 is expected when config hasn't been created yet; show error for other failures
     const status = (err as { status?: number })?.status;
@@ -12442,7 +12663,11 @@ const securitySwitchKeys = [
 ] as const;
 const savedSecuritySwitches = new Map<(typeof securitySwitchKeys)[number], boolean>();
 
+let savedEmailCodeProtection = { ...defaultEmailCodeProtection };
+
 function rememberSecuritySwitches() {
+  form.email_code_protection = { ...defaultEmailCodeProtection, ...form.email_code_protection };
+  savedEmailCodeProtection = { ...form.email_code_protection };
   for (const key of securitySwitchKeys) {
     savedSecuritySwitches.set(key, form[key]);
   }
@@ -12453,12 +12678,13 @@ async function loadSettings() {
   loadFailed.value = false;
   try {
     const settings = await adminAPI.settings.getSettings();
+    liandong.value = createLiandongForm(settings);
     savedPaymentFeeRate.value = settings.payment_recharge_fee_rate ?? 0;
     settings.payment_load_balance_strategy =
       settings.payment_load_balance_strategy || "round-robin";
     // Only assign non-null values from backend (null means unconfigured, keep defaults)
     for (const [key, value] of Object.entries(settings)) {
-      if (!key.startsWith("openai_codex_ticket_") && value !== null && value !== undefined) {
+      if (!key.startsWith("liandong_") && !key.startsWith("openai_codex_ticket_") && value !== null && value !== undefined) {
         (form as Record<string, unknown>)[key] = value;
       }
     }
@@ -12466,6 +12692,8 @@ async function loadSettings() {
     // the wholesale assign above would drop the form default and break the
     // ticket card bindings, so restore the default shape when it is absent.
     form.support_ticket_config.ai_review ??= { enabled: false, group_id: 0, model: '' };
+    form.sidebar_hidden_menu_items = settings.sidebar_hidden_menu_items ?? [];
+    form.paofu_ops_enabled = settings.paofu_ops_enabled === true;
     form.smart_ops_hidden_menu_items = [...(settings.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)];
     savedBalanceMergeEnabled = !!settings.balance_merge_settlement_enabled;
     balanceMergeUserIDsText.value = (settings.balance_merge_settlement_user_ids ?? []).join(", ");
@@ -12510,6 +12738,7 @@ async function loadSettings() {
       settings.channel_monitor_hide_user_ranking
     );
     form.api_key_group_quality_routing_enabled = settings.api_key_group_quality_routing_enabled === true;
+    form.api_key_group_failover_enabled = settings.api_key_group_failover_enabled === true;
     form.api_key_multi_group_enabled = settings.api_key_multi_group_enabled !== false;
     form.excel_bps_enabled = settings.excel_bps_enabled !== false;
     form.prism_browser_enabled = Boolean(settings.prism_browser_enabled);
@@ -12535,6 +12764,8 @@ async function loadSettings() {
       settings.payment_recharge_bonus_mode,
     );
     form.payment_recharge_bonus_notice = settings.payment_recharge_bonus_notice || "";
+    form.payment_visible_method_alipay_source = normalizePaymentVisibleMethodSource('alipay', settings.payment_visible_method_alipay_source);
+    form.payment_visible_method_wxpay_source = normalizePaymentVisibleMethodSource('wxpay', settings.payment_visible_method_wxpay_source);
     form.default_platform_quotas = normalizePlatformQuotasMap(settings.default_platform_quotas);
     form.account_scheduling_thresholds = normalizeAccountSchedulingThresholdsMap(
       settings.account_scheduling_thresholds,
@@ -12800,6 +13031,15 @@ const siteBillingModeHint = computed(() =>
 async function saveSettings() {
   saving.value = true;
   try {
+    const invalidLimit = invalidEmailCodeLimit(form.email_code_protection);
+    if (invalidLimit && form.email_code_protection.enabled) {
+      appStore.showError(t("admin.settings.emailCodeProtection.invalid", {
+        field: t(`admin.settings.emailCodeProtection.${invalidLimit.key}`),
+        min: invalidLimit.min,
+        max: invalidLimit.max,
+      }));
+      return;
+    }
     const balanceMergeUserIDs = parseBalanceMergeUserIDs(balanceMergeUserIDsText.value);
     if (balanceMergeUserIDs === null) {
       appStore.showError(t("admin.settings.balanceMergeSettlement.invalidUserIds"));
@@ -13071,6 +13311,7 @@ async function saveSettings() {
       turnstile_enabled: form.turnstile_enabled,
       turnstile_site_key: form.turnstile_site_key,
       turnstile_secret_key: form.turnstile_secret_key || undefined,
+      turnstile_login_exempt_threshold: form.turnstile_login_exempt_threshold,
       tencent_captcha_enabled: form.tencent_captcha_enabled,
       tencent_captcha_app_id: form.tencent_captcha_app_id,
       tencent_captcha_app_secret_key:
@@ -13247,6 +13488,7 @@ async function saveSettings() {
         codexWhitelistRows.value,
       ),
       // Payment configuration
+      ...liandongPayload(liandong.value),
       catfk_enabled: form.catfk_enabled,
       catfk_shop_url: form.catfk_shop_url,
       payment_enabled: form.payment_enabled,
@@ -13269,12 +13511,16 @@ async function saveSettings() {
       payment_subscription_usd_to_cny_rate:
         Number(form.payment_subscription_usd_to_cny_rate) || 0,
       payment_recharge_fee_rate: Number(form.payment_recharge_fee_rate) || 0,
+      payment_recharge_fee_waiver_min: Number(form.payment_recharge_fee_waiver_min) || 0,
+      payment_usdt_recharge_fee_waiver_min: Number(form.payment_usdt_recharge_fee_waiver_min) || 0,
       payment_recharge_bonus_tiers: sanitizeRechargeBonusTiersForSubmit(
         form.payment_recharge_bonus_tiers,
       ),
       payment_recharge_bonus_mode: form.payment_recharge_bonus_mode,
       payment_recharge_bonus_notice: form.payment_recharge_bonus_notice,
       payment_enabled_types: form.payment_enabled_types,
+      payment_visible_method_alipay_source: normalizePaymentVisibleMethodSource('alipay', form.payment_visible_method_alipay_source),
+      payment_visible_method_wxpay_source: normalizePaymentVisibleMethodSource('wxpay', form.payment_visible_method_wxpay_source),
       payment_load_balance_strategy: form.payment_load_balance_strategy,
       payment_product_name_prefix: form.payment_product_name_prefix,
       payment_product_name_suffix: form.payment_product_name_suffix,
@@ -13350,6 +13596,7 @@ async function saveSettings() {
       subscription_enabled: form.subscription_enabled,
       api_key_multi_group_enabled: form.api_key_multi_group_enabled,
       api_key_group_quality_routing_enabled: form.api_key_group_quality_routing_enabled,
+      api_key_group_failover_enabled: form.api_key_group_failover_enabled,
       public_transit_enabled: form.public_transit_enabled,
       public_transit_page_enabled: form.public_transit_enabled && form.public_transit_page_enabled,
       // Model Plaza feature switches + description
@@ -13391,7 +13638,9 @@ async function saveSettings() {
       usage_show_cache_rate: form.usage_show_cache_rate,
       usage_show_cache_rate_to_users: form.usage_show_cache_rate_to_users,
       usage_show_upstream_response_model_to_users: form.usage_show_upstream_response_model_to_users,
+      sidebar_hidden_menu_items: form.sidebar_hidden_menu_items,
       smart_ops_hidden_menu_items: form.smart_ops_hidden_menu_items,
+      paofu_ops_enabled: form.paofu_ops_enabled,
       request_capture_enabled: form.request_capture_enabled,
       request_capture_quota_mib: form.request_capture_quota_mib,
       request_capture_retention_days: form.request_capture_retention_days,
@@ -13417,6 +13666,10 @@ async function saveSettings() {
     if (form.model_plaza_enabled && form.model_plaza_mode === 'v2' &&
         form.model_plaza_performance_enabled !== loadedPlazaPerformance) {
       payload.model_plaza_performance_enabled = form.model_plaza_performance_enabled;
+    }
+    if (form.model_plaza_enabled && form.model_plaza_mode === 'v2' &&
+        form.model_plaza_scores_enabled !== loadedPlazaScores) {
+      payload.model_plaza_scores_enabled = form.model_plaza_scores_enabled;
     }
 
     // 仅当 openai_fast_policy_settings 已成功从后端加载时才回写，
@@ -13457,6 +13710,17 @@ async function saveSettings() {
     );
     appendAuthSourceDefaultsToUpdateRequest(payload, authSourceDefaults);
 
+    // Saving another tab must not overwrite a newer security policy.
+    const policy = invalidLimit ? { ...savedEmailCodeProtection, enabled: false } : form.email_code_protection;
+    const changes: Partial<EmailCodeProtection> = {};
+    if (policy.enabled !== savedEmailCodeProtection.enabled) changes.enabled = policy.enabled;
+    for (const { key } of emailCodeLimits) {
+      if (policy[key] !== savedEmailCodeProtection[key]) changes[key] = policy[key];
+    }
+    if (Object.keys(changes).length) {
+      payload.email_code_protection = changes;
+      payload.email_code_protection_revision = form.email_code_protection_revision ?? "0";
+    }
     for (const [key, saved] of savedSecuritySwitches) {
       if (form[key] !== saved) {
         payload[key] = form[key];
@@ -13466,9 +13730,13 @@ async function saveSettings() {
     const updated = await settingsStepUp.run(() =>
       adminAPI.settings.updateSettings(payload),
     );
+    liandong.value = createLiandongForm(updated);
     savedBalanceMergeEnabled = !!updated.balance_merge_settlement_enabled;
     balanceMergeUserIDsText.value = (updated.balance_merge_settlement_user_ids ?? []).join(", ");
     savedPaymentFeeRate.value = updated.payment_recharge_fee_rate ?? savedPaymentFeeRate.value;
+    adminSettingsStore.sidebarHiddenMenuItems = updated.sidebar_hidden_menu_items ?? [];
+    adminSettingsStore.paofuOpsEnabled = updated.paofu_ops_enabled === true;
+    form.paofu_ops_enabled = adminSettingsStore.paofuOpsEnabled;
     adminSettingsStore.smartOpsHiddenMenuItems = [...(updated.smart_ops_hidden_menu_items ?? DEFAULT_SMART_OPS_HIDDEN_MENU_ITEMS)];
     for (const [key, value] of Object.entries(updated)) {
       if (key === "openai_fast_policy_settings") continue;
@@ -13570,6 +13838,10 @@ async function saveSettings() {
           ? t("stepUp.adminApiKeyForbidden")
           : t("stepUp.notEnabled"),
       );
+      return;
+    }
+    if ((error as { reason?: string })?.reason === "EMAIL_CODE_PROTECTION_CHANGED") {
+      appStore.showError(t("admin.settings.emailCodeProtection.conflict"));
       return;
     }
     // 开启 step-up 开关但本人未启用 2FA：给出可操作的专用提示
@@ -14239,11 +14511,32 @@ async function saveBetaPolicySettings() {
 
 // ==================== Provider Management ====================
 
+const visiblePaymentMethods = computed(() => [
+  {
+    method: 'alipay' as const,
+    title: t('payment.methods.alipay'),
+    sourceKey: 'payment_visible_method_alipay_source' as const,
+  },
+  {
+    method: 'wxpay' as const,
+    title: t('payment.methods.wxpay'),
+    sourceKey: 'payment_visible_method_wxpay_source' as const,
+  },
+]);
+
+function paymentSourceOptions(method: PaymentVisibleMethod): SelectOption[] {
+  return getPaymentVisibleMethodSourceOptions(method).map(option => ({
+    value: option.value,
+    label: isZhLocale.value ? option.labelZh : option.labelEn,
+  }));
+}
+
 const allPaymentTypes = computed(() => [
   { value: "binance_pay", label: t("admin.settings.payment.providerBinancePay") },
   { value: "okx_pay", label: t("admin.settings.payment.providerOKXPay") },
   { value: "bepusdt", label: t("admin.settings.payment.providerBEpusdt") },
   { value: "easypay", label: t("payment.methods.easypay") },
+  { value: "qufu", label: t("payment.methods.qufu") },
   { value: "alipay", label: t("payment.methods.alipay") },
   { value: "wxpay", label: t("payment.methods.wxpay") },
   { value: "stripe", label: t("payment.methods.stripe") },
@@ -14306,6 +14599,7 @@ const providerKeyOptions = computed(() => [
   { value: "okx_pay", label: t("admin.settings.payment.providerOKXPay") },
   { value: "bepusdt", label: t("admin.settings.payment.providerBEpusdt") },
   { value: "easypay", label: t("admin.settings.payment.providerEasypay") },
+  { value: "qufu", label: t("admin.settings.payment.providerQufu") },
   { value: "alipay", label: t("admin.settings.payment.providerAlipay") },
   { value: "wxpay", label: t("admin.settings.payment.providerWxpay") },
   { value: "stripe", label: t("admin.settings.payment.providerStripe") },
@@ -14348,95 +14642,7 @@ const cancelRateLimitModeOptions = computed(() => [
   },
 ]);
 
-type ProviderEnablementCandidate = Pick<
-  ProviderInstance,
-  "id" | "provider_key" | "supported_types" | "enabled" | "name"
->;
-
-function getProviderVisibleMethods(
-  provider: ProviderEnablementCandidate,
-): Array<"alipay" | "wxpay"> {
-  if (!provider.enabled) {
-    return [];
-  }
-
-  const supportedTypes = Array.isArray(provider.supported_types)
-    ? provider.supported_types
-    : [];
-  const methods = new Set<"alipay" | "wxpay">();
-  const addMethod = (type: string) => {
-    const method = normalizeVisibleMethod(type);
-    if (method === "alipay" || method === "wxpay") {
-      methods.add(method);
-    }
-  };
-
-  if (provider.provider_key === "alipay") {
-    if (supportedTypes.length === 0) {
-      methods.add("alipay");
-    } else {
-      supportedTypes.forEach((type) => {
-        if (normalizeVisibleMethod(type) === "alipay") {
-          methods.add("alipay");
-        }
-      });
-    }
-  } else if (provider.provider_key === "wxpay") {
-    if (supportedTypes.length === 0) {
-      methods.add("wxpay");
-    } else {
-      supportedTypes.forEach((type) => {
-        if (normalizeVisibleMethod(type) === "wxpay") {
-          methods.add("wxpay");
-        }
-      });
-    }
-  } else if (provider.provider_key === "easypay") {
-    supportedTypes.forEach(addMethod);
-  }
-
-  return Array.from(methods);
-}
-
-function findProviderEnablementConflict(
-  candidate: ProviderEnablementCandidate,
-): { method: "alipay" | "wxpay"; conflicting: ProviderInstance } | null {
-  const claimedMethods = getProviderVisibleMethods(candidate);
-  if (claimedMethods.length === 0) {
-    return null;
-  }
-
-  for (const other of providers.value) {
-    if (other.id === candidate.id || !other.enabled) {
-      continue;
-    }
-
-    const otherMethods = getProviderVisibleMethods(other);
-    const matchedMethod = claimedMethods.find((method) =>
-      otherMethods.includes(method),
-    );
-    if (matchedMethod) {
-      return {
-        method: matchedMethod,
-        conflicting: other,
-      };
-    }
-  }
-
-  return null;
-}
-
-function showProviderEnablementConflict(
-  conflict: { method: "alipay" | "wxpay"; conflicting: ProviderInstance },
-) {
-  appStore.showError(
-    t("admin.settings.payment.enableConflict", {
-      method: t(`payment.methods.${conflict.method}`),
-      provider: conflict.conflicting.name,
-    }),
-  );
-}
-
+// Multiple providers may be enabled for a method; its configured source selects the route.
 async function loadProviders() {
   providersLoading.value = true;
   try {
@@ -14474,21 +14680,6 @@ function openEditProvider(provider: ProviderInstance) {
 async function handleSaveProvider(payload: Partial<ProviderInstance>) {
   providerSaving.value = true;
   try {
-    const candidate: ProviderEnablementCandidate = {
-      id: editingProvider.value?.id ?? 0,
-      provider_key:
-        payload.provider_key ?? editingProvider.value?.provider_key ?? "",
-      supported_types:
-        payload.supported_types ?? editingProvider.value?.supported_types ?? [],
-      enabled: payload.enabled ?? editingProvider.value?.enabled ?? false,
-      name: payload.name ?? editingProvider.value?.name ?? "",
-    };
-    const conflict = findProviderEnablementConflict(candidate);
-    if (conflict) {
-      showProviderEnablementConflict(conflict);
-      return;
-    }
-
     if (editingProvider.value) {
       await adminAPI.payment.updateProvider(editingProvider.value.id, payload);
     } else {
@@ -14515,20 +14706,6 @@ async function handleToggleField(
   else if (field === "refund_enabled") newValue = !provider.refund_enabled;
   else newValue = !provider.allow_user_refund;
 
-  if (field === "enabled" && newValue) {
-    const conflict = findProviderEnablementConflict({
-      id: provider.id,
-      provider_key: provider.provider_key,
-      supported_types: provider.supported_types,
-      enabled: true,
-      name: provider.name,
-    });
-    if (conflict) {
-      showProviderEnablementConflict(conflict);
-      return;
-    }
-  }
-
   const payload: Record<string, boolean> = { [field]: newValue };
   // Cascade: turning off refund_enabled also turns off allow_user_refund
   if (field === "refund_enabled" && !newValue) {
@@ -14549,17 +14726,6 @@ async function handleToggleType(provider: ProviderInstance, type: string) {
   const updated = currentTypes.includes(type)
     ? currentTypes.filter((t) => t !== type)
     : [...currentTypes, type];
-  const conflict = findProviderEnablementConflict({
-    id: provider.id,
-    provider_key: provider.provider_key,
-    supported_types: updated,
-    enabled: provider.enabled,
-    name: provider.name,
-  });
-  if (conflict) {
-    showProviderEnablementConflict(conflict);
-    return;
-  }
   try {
     await adminAPI.payment.updateProvider(provider.id, {
       supported_types: updated,
@@ -14995,10 +15161,12 @@ watch(
 h2[id^="settings-section-"] {
   scroll-margin-top: 6rem;
 }
-h2[id^="settings-section-"]:target {
-  outline: 2px solid var(--color-primary-500, #6366f1);
-  outline-offset: 6px;
-  border-radius: 2px;
+form :deep([data-settings-field]:focus),
+form :deep([id^="settings-section-"]:focus) {
+  outline: 2px solid rgb(var(--c-primary-500));
+  outline-offset: 5px;
+  border-radius: 4px;
+  background: rgb(var(--c-primary-500) / 0.12);
 }
 
 .default-sub-group-select :deep(.select-trigger) {
